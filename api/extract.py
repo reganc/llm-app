@@ -1,6 +1,7 @@
 """Extract clean text from URLs, files, YouTube, PDFs."""
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import re
@@ -28,6 +29,29 @@ _HEADERS = {
     "Cache-Control": "no-cache",
     "Pragma": "no-cache",
 }
+
+
+_LINE_HYPHEN = re.compile(r"(\w)-\n(\w)")
+_LINE_BREAK = re.compile(r"[ \t]*\n(?!\n)[ \t]*")
+_SPACES = re.compile(r"[ \t]{2,}")
+
+
+def pdf_text(raw: bytes) -> str:
+    """Text of every page, words spaced. pypdf ran the words of scanned books
+    together ("EczemaoftheEar"), so neither search nor embeddings could find
+    them. PyMuPDF keeps the spaces; `sort=True` reads in visual order, which
+    keeps a recipe's ingredient beside its amount. Lines inside a paragraph
+    are joined and words hyphenated across lines rejoined."""
+    import pymupdf
+
+    pages = []
+    with pymupdf.open(stream=raw, filetype="pdf") as doc:
+        for page in doc:
+            t = page.get_text("text", sort=True)
+            t = _LINE_HYPHEN.sub(r"\1\2", t)
+            t = _LINE_BREAK.sub(" ", t)
+            pages.append(_SPACES.sub(" ", t).strip())
+    return "\n\n".join(p for p in pages if p)
 
 
 def truncate(text: str, limit: int | None = None) -> tuple[str, bool]:
@@ -150,9 +174,8 @@ async def extract_file(file: UploadFile) -> dict:
         if ext in (".txt", ".md", ".csv", ".log", ".json", ".xml", ".html"):
             text = raw.decode("utf-8", errors="replace")
         elif ext == ".pdf":
-            from pypdf import PdfReader
-            reader = PdfReader(io.BytesIO(raw))
-            text = "\n\n".join(p.extract_text() or "" for p in reader.pages).strip()
+            # A 1,200-page book takes about a second: keep it off the event loop.
+            text = await asyncio.to_thread(pdf_text, raw)
             if not text:
                 base["error"] = "PDF appears scanned/image-only — no extractable text"
                 return base

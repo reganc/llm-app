@@ -735,7 +735,8 @@ _BM25_ONLY_BASE_SCORE = 0.55  # synthesized score for BM25-only hits (no cosine)
 
 
 async def _hybrid_candidate_rows(query_text: str, q_emb: list[float],
-                                 candidate_n: int) -> list[tuple]:
+                                 candidate_n: int, *,
+                                 source_id: str | None = None) -> list[tuple]:
     """Return candidate knowledge_chunks rows ranked by RRF of vector + BM25.
 
     Catches exact-name and rare-token queries that pure cosine misses
@@ -747,8 +748,16 @@ async def _hybrid_candidate_rows(query_text: str, q_emb: list[float],
     BM25-only rows get a synthesized ``score`` of ``_BM25_ONLY_BASE_SCORE``
     so downstream sorting/threshold logic treats them as moderate-quality
     hits; chunks present in both lists keep their cosine-derived score.
+
+    ``source_id`` limits both searches to one source. Its vector search is
+    exact: the HNSW index, filtered afterwards, would return only the few of
+    its ~40 neighbours that happen to be in that source.
     """
     cn = max(candidate_n, 1)
+    only = "AND source_id = %s" if source_id else ""
+    only_args = (source_id,) if source_id else ()
+    # "+ 0" keeps the planner off the HNSW index when filtering by source.
+    order = "(embedding <=> %s::vector) + 0" if source_id else "embedding <=> %s::vector"
     # plainto_tsquery joins terms with AND, which fails the moment one term
     # is missing — too strict for free-form questions. Build an OR-tsquery
     # from the cleaned content terms instead so the BM25 path acts like
@@ -759,33 +768,33 @@ async def _hybrid_candidate_rows(query_text: str, q_emb: list[float],
     async with _pool.connection() as conn:
         async with conn.cursor() as cur:
             await cur.execute(
-                """
+                f"""
                 SELECT chunk_id, source_id, source_type, title, identifier,
                        timestamp, chunk_index, total_chunks, text,
                        embedding <=> %s::vector AS distance
                   FROM knowledge_chunks
-                 WHERE chunk_index >= 0
-                 ORDER BY embedding <=> %s::vector
+                 WHERE chunk_index >= 0 {only}
+                 ORDER BY {order}
                  LIMIT %s
                 """,
-                (q_emb, q_emb, cn),
+                (q_emb, *only_args, q_emb, cn),
             )
             v_rows = await cur.fetchall()
             b_rows: list = []
             if bm25_query_str:
                 try:
                     await cur.execute(
-                        """
+                        f"""
                         SELECT chunk_id, source_id, source_type, title, identifier,
                                timestamp, chunk_index, total_chunks, text,
                                ts_rank_cd(tsv, to_tsquery('english', %s)) AS bm25
                           FROM knowledge_chunks
-                         WHERE chunk_index >= 0
+                         WHERE chunk_index >= 0 {only}
                            AND tsv @@ to_tsquery('english', %s)
                          ORDER BY bm25 DESC
                          LIMIT %s
                         """,
-                        (bm25_query_str, bm25_query_str, cn),
+                        (bm25_query_str, *only_args, bm25_query_str, cn),
                     )
                     b_rows = await cur.fetchall()
                 except Exception as e:
@@ -1055,6 +1064,83 @@ async def retrieve_deep(query: str, *, top_sources: int = 6,
         log.warning("retrieve_deep neighbor fetch failed: %s", e)
 
     return bundles
+
+
+def source_id_for(source_type: str, identifier: str) -> str:
+    """The id `store_knowledge` gives a source, e.g. an uploaded file's."""
+    return _source_id(source_type, identifier)
+
+
+_WORD_RE = re.compile(r"\S+")
+_PAGE_NUMBER_RE = re.compile(r"\b\d{2,4}\b")
+
+
+def is_listing(text: str) -> bool:
+    """A contents or index page: entries run together between dashes, colons
+    and semicolons ("Small-Pox: Stage of eruption, cause, treatment.—
+    Varioloid") or beside page numbers ("Eczema 382 Erysipelas 736"). On a
+    1,214-page book, 10% of words as either flagged 25 of the 40 front-matter
+    pieces (the rest are title and preface pages), 57 of the 92 index pieces
+    and 3 of the 4,601 others."""
+    words = len(_WORD_RE.findall(text)) or 1
+    separators = text.count("—") + text.count(":") + text.count(";")
+    return (separators / words >= 0.1
+            or len(_PAGE_NUMBER_RE.findall(text)) / words >= 0.1)
+
+
+async def retrieve_in_source(query: str, source_id: str, *,
+                             max_chars: int = 12000,
+                             candidates: int = 60) -> dict | None:
+    """The passages of one source that best answer `query`, as one bundle.
+
+    For a chat opened on an uploaded document, which sees only the first
+    part of it. `retrieve_deep` lays a source out from its first match, so
+    in a book the contents pages filled the budget; here passages are taken
+    best first, contents and index pages left out, then put back in
+    document order. No neighbours: in a book the best matches cluster in
+    the right chapter, and a neighbour each cost two of them."""
+    if not CFG.memory_enabled or not query.strip() or not is_available():
+        return None
+    try:
+        q_emb = await _embed_one(query)
+        rows = await _hybrid_candidate_rows(query, q_emb, candidates,
+                                            source_id=source_id)
+    except Exception as e:
+        log.warning("retrieve_in_source failed: %s", e)
+        return None
+    hits = [r for r in rows if not is_listing(r[7] or "")]
+    if not hits:
+        return None
+
+    picked: list[tuple[int, str]] = []
+    used = 0
+    for r in hits:
+        text = r[7] or ""
+        if picked and used + len(text) > max_chars:
+            break
+        picked.append((int(r[5]), text))
+        used += len(text)
+    picked.sort()
+
+    parts: list[str] = []
+    prev: int | None = None
+    for idx, text in picked:
+        if prev is not None and idx != prev + 1:
+            parts.append("[…]")
+        parts.append(text)
+        prev = idx
+    _, stype, title, ident, ts, _, _, _, best, _, _ = hits[0]
+    return {
+        "text": _dedupe_paragraphs("\n\n".join(parts)),
+        "title": title or "",
+        "source_type": stype or "knowledge",
+        "identifier": ident or "",
+        "score": best,
+        "timestamp": ts.isoformat() if ts else "",
+        "collection": "knowledge",
+        "matched_chunks": len(hits),
+        "rendered_chunks": len(picked),
+    }
 
 
 async def lookup_by_title(phrase: str, *, max_chars: int = 6000,

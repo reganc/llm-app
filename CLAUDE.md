@@ -166,6 +166,7 @@ Coverage:
 | `test_query_rewrite.py` | follow-up rewrite gate, entity/number grounding guard, fallbacks; endpoints retrieve with the rewrite but answer the original |
 | `test_store_opt_out.py` | `store:false` skips turn storage + search ingest on chat/reasoning (JSON, SSE, commands, two-pass) |
 | `test_memory_relevance.py` | auto-recall relevance gate (`MEMORY_MIN_SCORE` + query-term overlap); library mode and title/URL matches exempt; 0 disables |
+| `test_pdf_text.py` · `test_document_chat.py` | PDF words keep their spaces (PyMuPDF), whole book kept for the library; a chat opened on a long upload answers from that document's best passages, contents/index pages left out |
 | `test_saved_only_recall.py` | agent pre-fetch filters to user-saved sources *before* the top-k cut (`retrieve(saved_only=True)`) |
 | `test_context_block_markers.py` | stale `[W#]/[L#]` markers in stored text are stripped before reaching the model, so `Trace.renumber` can't count them as shown |
 | `test_agent.py` | tool loop core — round/call bounds, forced final answer, arg validation, duplicate suppression, tool-error containment, marker renumbering, streaming |
@@ -368,6 +369,14 @@ command (commands only count when typed). Its own queue, one transcription at a 
 5 minutes refused before download; transcripts never logged. Default `large-v3-turbo` (an 8.9 s
 clip in 5 s on the i5-14600K, every word right; `small.en` 1.5 s but misheard "Mentat"), loaded
 on the first note and cached in `DATA_DIR/whisper`.
+
+**Uploaded documents** (`extract.pdf_text`, `memory.retrieve_in_source`): PDFs are read with
+PyMuPDF (`sort=True`); pypdf ran scanned books' words together ("EczemaoftheEar"), so search
+found nothing. A chat opened on an upload holds only the first `CONTEXT_CHAR_LIMIT` (12,000)
+characters, often the contents pages; the whole text is in the library. While the chat holds
+only part of it, each question searches that document alone (exact vector + keyword search on
+its `source_id`), drops contents and index pages (`is_listing`), keeps the best passages up to
+12,000 characters and answers in library mode. A typed command (`/search`, `/library`…) skips it.
 
 **Skills** (`api/skills.py`): `/name …` in chat or Telegram, or a routine's `skill`.
 Text added to the system prompt, nothing else; a skill in use can't be deleted.

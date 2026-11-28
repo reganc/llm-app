@@ -7,7 +7,7 @@ python-multipart==0.0.9
 slowapi==0.1.9
 # Content extraction
 trafilatura==1.12.2
-pypdf==4.3.1
+pymupdf==2.2  # PDF text; pypdf ran scanned books' words together
 python-docx==1.1.2
 youtube-transcript-api==0.6.2
 # Long-term memory / RAG — Postgres + pgvector
