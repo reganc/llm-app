@@ -113,6 +113,7 @@ pre code { background: none; padding: 0; }
   padding: 4px 8px;
   display: flex; flex-direction: column; gap: 1px;
 }
+.conv-list > * { flex: none; } /* rows keep their height; the list scrolls instead */
 .conv-group {
   font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em;
   color: var(--muted); padding: 12px 8px 6px;
