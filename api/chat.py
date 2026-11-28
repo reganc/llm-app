@@ -518,7 +518,8 @@ def _with_x_notice(data: dict, search_result: dict | None, *, fmt=None) -> dict:
 async def _resolve_context(query: str, command: str | None,
                            stream: bool, allow_two_pass: bool, *,
                            use_search: bool, use_memory: bool,
-                           store: bool = True, saved_only: bool = False
+                           store: bool = True, saved_only: bool = False,
+                           document: str | None = None
                            ) -> tuple[dict | None, list[dict], bool, list[str], str | None]:
     """Run memory retrieval + optional search up-front.
 
@@ -530,6 +531,16 @@ async def _resolve_context(query: str, command: str | None,
     intent_signals: list[str] = []
     if not use_memory:
         return None, [], allow_two_pass, intent_signals, command
+
+    # A chat opened on an uploaded document sees only its first part; the
+    # whole of it is in the library. Answer from its best passages, as
+    # library mode, unless the user typed a command.
+    if document and not command and query:
+        bundle = await mem.retrieve_in_source(query, document,
+                                              max_chars=_LIBRARY_MAX_CHARS)
+        if bundle:
+            intent_signals.append("document_chat")
+            return None, [bundle], False, intent_signals, "library"
 
     urls = _urls_in_query(query)
 
@@ -1231,6 +1242,15 @@ async def delete_conversation(conv_id: str):
     return {"deleted": conv_id}
 
 
+def _document_of(conv: dict) -> str | None:
+    """Source id of the uploaded document a chat was opened on, when the chat
+    holds only part of it (an untruncated one is already all in the chat)."""
+    src = conv.get("source") or {}
+    if not (src.get("filename") and src.get("truncated")):
+        return None
+    return mem.source_id_for(src.get("source_type") or "", src["filename"])
+
+
 @router.post("/conversations/{conv_id}/messages")
 async def conversation_message(conv_id: str, req: ConversationMessageRequest):
     conv = conv_store.get(conv_id)
@@ -1261,6 +1281,7 @@ async def conversation_message(conv_id: str, req: ConversationMessageRequest):
     search_result, chunks, two_pass, intent_signals, command = await _resolve_context(
         retrieval_query, command, req.stream, allow_two_pass,
         use_search=CFG.search_enabled, use_memory=CFG.memory_enabled,
+        document=_document_of(conv),
     )
 
     library_primary = command == "library"
