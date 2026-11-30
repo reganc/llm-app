@@ -68,6 +68,7 @@ class Config:
     ocr_enabled: bool
     ocr_lang: str
     ocr_workers: int
+    ocr_job_pages: int
     max_inject_chars: int
     num_ctx: int
     agent_tools: bool
@@ -146,6 +147,8 @@ CFG = Config(
     ocr_enabled=os.getenv("OCR_ENABLED", "true").lower() == "true",
     ocr_lang=os.getenv("OCR_LANG", "Latin"),
     ocr_workers=max(1, int(os.getenv("OCR_WORKERS", "6"))),
+    # Uploads with at least this many scanned pages run as a background job.
+    ocr_job_pages=max(1, int(os.getenv("OCR_JOB_PAGES", "20"))),
     max_inject_chars=int(os.getenv("MAX_INJECT_CHARS", "5000")),
     num_ctx=int(os.getenv("NUM_CTX", "8192")),
     # Native tool-calling loop (agent.py) for /v1/chat/completions instead of

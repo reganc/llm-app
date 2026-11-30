@@ -10,7 +10,7 @@ import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 import httpx
 from fastapi import UploadFile
@@ -69,20 +69,32 @@ def _tesseract(png: bytes) -> str | None:
     return r.stdout.decode("utf-8", errors="replace")
 
 
+def _scan_dpi(page) -> float:
+    """The resolution of the scan covering most of the page, or 0 if no image
+    does (the page is not a scan). get_image_info, not get_image_rects: 0.4 ms
+    a page against 79 ms, which kept a 1,214-page upload waiting 3 minutes
+    just to be told it would run in the background."""
+    import pymupdf
+
+    area = abs(page.rect)
+    dpi = 0.0
+    for info in page.get_image_info():
+        r = pymupdf.Rect(info["bbox"])
+        if abs(r & page.rect) >= _SCAN_COVER * area and r.width > 0:
+            dpi = max(dpi, 72 * info["width"] / r.width)
+    return dpi
+
+
 def _scan_png(page) -> bytes | None:
     """The page drawn as a grayscale PNG at its scan's resolution, if one
     image covers most of it; None for any other page. Drawing the page, not
     copying the image out, handles rotation, masks and any colour space."""
     import pymupdf
 
-    area = abs(page.rect)
-    dpi = 0.0
-    for img in page.get_images(full=True):
-        for r in page.get_image_rects(img[0]):
-            if abs(r & page.rect) >= _SCAN_COVER * area and r.width > 0:
-                dpi = max(dpi, 72 * img[2] / r.width)
+    dpi = _scan_dpi(page)
     if not dpi:
         return None
+    area = abs(page.rect)
     dpi = min(max(dpi, _OCR_DPI_RANGE[0]), _OCR_DPI_RANGE[1])
     pixels = area * (dpi / 72) ** 2
     if pixels > _OCR_MAX_PIXELS:
@@ -96,6 +108,54 @@ def _clean(t: str) -> str:
     paras = (_LINE_HYPHEN.sub(r"\1\2", p) for p in _PARAGRAPH.split(t.replace("\f", "\n\n")))
     paras = (_SPACES.sub(" ", _LINE_BREAK.sub(" ", p)).strip() for p in paras)
     return "\n\n".join(p for p in paras if p)
+
+
+def scanned_pages(raw: bytes) -> tuple[int, int]:
+    """(pages, scanned pages) without drawing anything: fast on any size."""
+    import pymupdf
+
+    with pymupdf.open(stream=raw, filetype="pdf") as doc:
+        return len(doc), sum(1 for page in doc if _scan_dpi(page))
+
+
+def needs_background(raw: bytes) -> bool:
+    """True when Tesseract would read at least `ocr_job_pages` pages: about
+    10 s and up, minutes for a book. Those uploads run as a background job
+    (ingest_jobs) instead of holding the request open; a 1,214-page scan took
+    22 min and its upload was cut off when the API was restarted."""
+    if not raw.startswith(b"%PDF") or not _ocr_available():
+        return False
+    try:
+        return scanned_pages(raw)[1] >= CFG.ocr_job_pages
+    except Exception:
+        return False                    # unreadable: the normal path reports it
+
+
+def iter_pdf_pages(raw: bytes, *, skip: frozenset[int] = frozenset()) -> Iterator[tuple[int, str]]:
+    """(page index, cleaned text) for every page not in `skip`, in order.
+    What `pdf_text` joins; a background job saves each page as it comes and
+    passes the saved ones as `skip` when it resumes."""
+    import pymupdf
+
+    ocr = _ocr_available()
+    window = CFG.ocr_workers * 2       # pages drawn ahead: bounds memory
+    read = 0
+    with pymupdf.open(stream=raw, filetype="pdf") as doc, \
+            ThreadPoolExecutor(CFG.ocr_workers) as pool:
+        todo = [i for i in range(len(doc)) if i not in skip]
+        for start in range(0, len(todo), window):
+            batch = []
+            for i in todo[start:start + window]:
+                page = doc[i]
+                png = _scan_png(page) if ocr else None
+                batch.append((i, page.get_text("text"),
+                              pool.submit(_tesseract, png) if png else None))
+            for i, layer, job in batch:
+                text = job.result() if job else None
+                read += text is not None
+                yield i, _clean(layer if text is None else text)
+    if read:
+        log.info("pdf: %d of %d pages read by tesseract", read, len(todo))
 
 
 def pdf_text(raw: bytes) -> str:
@@ -115,27 +175,7 @@ def pdf_text(raw: bytes) -> str:
     loses: a table reads column by column, so a drug's dose is not beside its
     name. Lines inside a paragraph are joined and words hyphenated across
     lines rejoined."""
-    import pymupdf
-
-    ocr = _ocr_available()
-    window = CFG.ocr_workers * 2       # pages drawn ahead: bounds memory
-    pages: list[str] = []
-    read = 0
-    with pymupdf.open(stream=raw, filetype="pdf") as doc, \
-            ThreadPoolExecutor(CFG.ocr_workers) as pool:
-        for start in range(0, len(doc), window):
-            batch = []
-            for page in doc.pages(start, min(start + window, len(doc))):
-                png = _scan_png(page) if ocr else None
-                batch.append((page.get_text("text"),
-                              pool.submit(_tesseract, png) if png else None))
-            for layer, job in batch:
-                text = job.result() if job else None
-                read += text is not None
-                pages.append(_clean(layer if text is None else text))
-    if read:
-        log.info("pdf: %d of %d pages read by tesseract", read, len(pages))
-    return "\n\n".join(p for p in pages if p)
+    return "\n\n".join(t for _, t in iter_pdf_pages(raw) if t)
 
 
 def truncate(text: str, limit: int | None = None) -> tuple[str, bool]:

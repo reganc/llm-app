@@ -72,7 +72,9 @@ llm-app/
 │   ├── extract.py              # URL/PDF/DOCX/YouTube text extraction
 │   ├── conversations.py        # persistent conversation store
 │   ├── chat.py                 # /v1/chat/completions, /reasoning, /conversations
-│   ├── ingest.py               # /v1/ingest/url, /v1/ingest/document
+│   ├── ingest.py               # /v1/ingest/url, /v1/ingest/document, /v1/ingest/jobs
+│   ├── ingest_jobs.py          # big scanned uploads read in the background (resumable)
+│   ├── ocr_worker.py           # the separate process that reads a job's pages
 │   ├── finetune.py             # /v1/finetune Unsloth jobs
 │   ├── admin_routes.py         # /v1/models, /v1/settings, /v1/search, /v1/memory
 │   ├── auth.py                 # Bearer auth dependency
@@ -80,6 +82,7 @@ llm-app/
 │       ├── index.html
 │       ├── app.js
 │       ├── apps.js             # Apps panel: every fleet.yaml app with its health (GET /v1/hub)
+│       ├── uploads.js          # background uploads: progress in the Library, toast when ready
 │       ├── actions.js          # Actions panel: proposals and results; reject only
 │       ├── styles.css
 │       └── favicon.svg
@@ -166,6 +169,7 @@ Coverage:
 | `test_query_rewrite.py` | follow-up rewrite gate, entity/number grounding guard, fallbacks; endpoints retrieve with the rewrite but answer the original |
 | `test_store_opt_out.py` | `store:false` skips turn storage + search ingest on chat/reasoning (JSON, SSE, commands, two-pass) |
 | `test_memory_relevance.py` | auto-recall relevance gate (`MEMORY_MIN_SCORE` + query-term overlap); library mode and title/URL matches exempt; 0 disables |
+| `test_ingest_jobs.py` · `test_uploads_view.py` | big scans become jobs (threshold, no Tesseract = no job), worker saves each page and resumes past a torn line, library/chat jobs, failures, one at a time, restart resume, giving up after 3 stalls, cancel, pruning, 202 routes; the SPA's words (needs node) |
 | `test_pdf_ocr.py` · `test_unaccent.py` | scans read by Tesseract (stubbed; one real run if installed), small pictures and failures keep the text layer, order and paragraphs; accents folded for query terms and the relevance gate |
 | `test_pdf_text.py` · `test_document_chat.py` | PDF words keep their spaces (PyMuPDF), stored order (a raised OCR word, two columns), whole book kept for the library; a chat opened on a long upload answers from that document's best passages, contents/index pages left out |
 | `test_saved_only_recall.py` | agent pre-fetch filters to user-saved sources *before* the top-k cut (`retrieve(saved_only=True)`) |
@@ -380,7 +384,7 @@ column. **Scanned pages** (one image over 80% of the page) are read again by Tes
 (`OCR_LANG=Latin`, the Latin-script model, in the api image), drawn at the scan's resolution, 6 pages
 at a time: about 2.3 s a page, so a 300-page book takes ~2 min to upload. The old 2005 layer of
 Studies in Islamic Mysticism read "Ṣúfís" as "Stiffs"; Tesseract reads "Şúfís" (Ş for Ṣ: it has no
-dotted letters). A page Tesseract fails on keeps its text layer; image-only PDFs now work. Keyword
+dotted letters). A page Tesseract fails on keeps its text layer; image-only PDFs now work. **Background uploads** (`ingest_jobs.py`, `ocr_worker.py`, `static/uploads.js`): an upload with `OCR_JOB_PAGES` (20) or more scanned pages returns 202 `{job}` at once; the Home Physician's 22-min upload had been cut off by an autoheal restart 12 min in. The file is kept in `DATA_DIR/ingest_jobs/<id>/` (0600) and read by `nice -n 10 python ocr_worker.py`, a process of its own, one job at a time; each page is appended to `pages.jsonl` as it is read, so a restart or code reload resumes from the last page (tested: interrupted twice, 496/496 passages identical to a straight run). Three starts in a row with no new page fail the job. Library jobs store like a Library upload, chat jobs also open the chat (`ingest.open_document_chat`); the upload is deleted when the job ends, the last 30 statuses kept. The SPA shows progress in the Library and a toast when ready. Scan detection uses `get_image_info` (0.4 ms a page; `get_image_rects` took 79). Keyword
 search folds accents (`f_unaccent` in the `tsv` column, `memory.fold` on query terms and the
 auto-recall word check), so "sufis" finds "Şúfís". Library uploads (`source_type` "document") count as
 user-saved, so agent-mode chats pre-fetch them. A chat opened on an upload holds only the first `CONTEXT_CHAR_LIMIT` (12,000)
@@ -438,6 +442,7 @@ flag False and are unchanged.
 - `POST /v1/conversations/{id}/messages` — Send message (stateful, streamable)
 - `DELETE /v1/conversations/{id}` — Delete conversation
 - `POST /v1/ingest/url` · `/v1/ingest/url/conversation` — Fetch URL, ingest into RAG
+- `GET /v1/ingest/jobs` · `GET /v1/ingest/jobs/{id}` · `POST /v1/ingest/jobs/{id}/cancel` — big scanned uploads read in the background
 - `POST /v1/ingest/document` · `/v1/ingest/document/conversation` — File upload (txt/pdf/docx/md/csv/rtf)
 - `POST /v1/search` — Explicit web search + optional answer
 - `GET/POST/DELETE /v1/search/auxiliary-sites` — Manage sites always fetched alongside searches
@@ -465,7 +470,7 @@ flag False and are unchanged.
 | `API_KEY` | `change-me-in-production` | Bearer auth token |
 | `MEMORY_ENABLED` | `true` | Enable Postgres+pgvector RAG |
 | `AGENT_TOOLS` | `true` | Default for the per-request `agent` flag (native tool-calling loop); `false` = legacy router |
-| `OCR_ENABLED` · `OCR_LANG` · `OCR_WORKERS` | `true` · `Latin` · `6` | Re-read scanned PDF pages with Tesseract; `eng` drops accents; workers are parallel pages |
+| `OCR_ENABLED` · `OCR_LANG` · `OCR_WORKERS` · `OCR_JOB_PAGES` | `true` · `Latin` · `6` · `20` | Re-read scanned PDF pages with Tesseract; `eng` drops accents; workers are parallel pages; uploads with this many scanned pages run as a background job |
 | `MEMORY_MIN_SCORE` | `0.70` | Auto-recall relevance floor (cosine); chunks must also share a query term. `0` disables. Library mode is exempt |
 | `HNSW_EF_SEARCH` | `200` | Vector-index candidates per search (pgvector's 40 missed a book among 60k news chunks entirely); ~0.5 ms extra |
 | `DATABASE_URL` | `postgresql://llm:llm@db:5432/llmrag` | Postgres connection string |

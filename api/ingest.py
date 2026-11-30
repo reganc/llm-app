@@ -5,15 +5,17 @@ import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 import conversations as conv_store
 import crawler
+import ingest_jobs
 import memory as mem
 import ollama as oll
 from auth import verify_api_key
 from config import CFG, get_active_model
-from extract import extract_file, extract_url
+from extract import extract_file, extract_url, needs_background, truncate
 from prompts import get_system_prompt
 
 log = logging.getLogger("llm-api.ingest")
@@ -245,6 +247,35 @@ async def ingest_document_route(
     }
 
 
+def open_document_chat(full_text: str, *, filename: str, source_type: str,
+                       conversation_name: str = "",
+                       system_prompt_key: str = "default") -> dict:
+    """A chat that starts with the document loaded (its first part, if long).
+    Used by the chat upload and by ingest_jobs when a big scan is ready."""
+    text, truncated = truncate(full_text)
+    name = conversation_name or f"Doc: {filename}"
+    note = ("\n\n[NOTE: Document was truncated to fit context window.]"
+            if truncated else "")
+    doc_block = f"FILE: {filename}\n{'─' * 60}\n{text}{note}\n{'─' * 60}"
+    conv = conv_store.create(
+        name=name, system_prompt_key=system_prompt_key,
+        extra={"source": {
+            "filename": filename,
+            "source_type": source_type,
+            "char_count": len(full_text),
+            "truncated": truncated,
+        }},
+    )
+    conv_store.append_message(conv["id"], "user", f"Please load this document:\n\n{doc_block}")
+    conv_store.append_message(
+        conv["id"], "assistant",
+        f"Document loaded: {filename} ({len(full_text):,} chars"
+        f"{'; this chat sees the first part, the full text is in your library' if truncated else ''}"
+        f"). Ready for questions.",
+    )
+    return conv
+
+
 @router.post("/document/conversation")
 async def ingest_document_to_conversation(
     file: UploadFile = File(...),
@@ -252,6 +283,14 @@ async def ingest_document_to_conversation(
     system_prompt_key: str = Form("default"),
     model: str | None = Form(None),
 ):
+    raw = await file.read()
+    if await asyncio.to_thread(needs_background, raw):
+        job = await ingest_jobs.submit(
+            raw, filename=file.filename or "document.pdf", kind="chat",
+            options={"conversation_name": conversation_name,
+                     "system_prompt_key": system_prompt_key})
+        return JSONResponse({"job": ingest_jobs.public(job)}, status_code=202)
+    await file.seek(0)
     extracted = await extract_file(file)
     if extracted["error"]:
         raise HTTPException(422, extracted["error"])
@@ -259,28 +298,32 @@ async def ingest_document_to_conversation(
         raise HTTPException(422, "No text could be extracted")
 
     filename = extracted["filename"]
-    name = conversation_name or f"Doc: {filename}"
-    note = ("\n\n[NOTE: Document was truncated to fit context window.]"
-            if extracted.get("truncated") else "")
-    doc_block = (
-        f"FILE: {filename}\n{'─' * 60}\n{extracted['text']}{note}\n{'─' * 60}"
-    )
-    conv = conv_store.create(
-        name=name, system_prompt_key=system_prompt_key,
-        extra={"source": {
-            "filename": filename,
-            "source_type": extracted["source_type"],
-            "char_count": extracted["char_count"],
-            "truncated": extracted["truncated"],
-        }},
-    )
-    conv_store.append_message(conv["id"], "user", f"Please load this document:\n\n{doc_block}")
-    conv_store.append_message(
-        conv["id"], "assistant",
-        f"Document loaded: {filename} ({extracted['char_count']:,} chars"
-        f"{'; this chat sees the first part, the full text is in your library' if extracted['truncated'] else ''}"
-        f"). Ready for questions.",
-    )
+    conv = open_document_chat(
+        extracted.get("full_text") or extracted["text"], filename=filename,
+        source_type=extracted["source_type"], conversation_name=conversation_name,
+        system_prompt_key=system_prompt_key)
     if CFG.memory_enabled:
         _store_document(extracted, title=filename, identifier=filename)
-    return {"conversation_id": conv["id"], "name": name, "source": conv.get("source")}
+    return {"conversation_id": conv["id"], "name": conv["name"], "source": conv.get("source")}
+
+
+# ── Background jobs (big scanned PDFs, see ingest_jobs) ─────────────────────
+@router.get("/jobs")
+async def list_ingest_jobs(limit: int = 20):
+    return {"jobs": [ingest_jobs.public(j) for j in ingest_jobs.list_jobs(max(1, min(limit, 50)))]}
+
+
+@router.get("/jobs/{job_id}")
+async def get_ingest_job(job_id: str):
+    job = ingest_jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, "No such upload job")
+    return ingest_jobs.public(job)
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_ingest_job(job_id: str):
+    job = ingest_jobs.cancel(job_id)
+    if not job:
+        raise HTTPException(404, "No such upload job")
+    return ingest_jobs.public(job)

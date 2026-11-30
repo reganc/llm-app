@@ -22,6 +22,7 @@ from slowapi.util import get_remote_address
 import conversations as conv_store
 import distill
 import finetune
+import ingest_jobs
 import memory as mem
 import notify
 import ollama as oll
@@ -77,11 +78,13 @@ async def lifespan(app: FastAPI):
     watches_task = asyncio.create_task(watch_runner.scheduler_loop())
     telegram_task = asyncio.create_task(telegram_chat.loop())
     briefing_task = asyncio.create_task(briefing.scheduler_loop())
+    ingest_jobs_task = asyncio.create_task(ingest_jobs.loop())
     try:
         yield
     finally:
         await routine_runner.shutdown()
-        for t in (distill_task, refine_task, routines_task, watches_task, telegram_task, briefing_task):
+        for t in (distill_task, refine_task, routines_task, watches_task, telegram_task,
+                  briefing_task, ingest_jobs_task):
             t.cancel()
             try:
                 await t
