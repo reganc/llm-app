@@ -35,3 +35,10 @@ def test_default_keeps_every_type_ranked_by_score():
 def test_saved_only_still_respects_top_k():
     pool = [c(0.9 - i / 100, "pdf") for i in range(8)]
     assert len(mem.rank_chunks(pool, 5, saved_only=True)) == 5
+
+
+def test_a_library_upload_counts_as_saved():
+    # The SPA's Library upload stores files as source_type "document"
+    # (app.js memIngestFile); left off this list, an uploaded book was never
+    # pre-fetched in agent mode.
+    assert mem.is_user_saved({"source_type": "document"})

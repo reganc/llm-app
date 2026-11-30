@@ -166,7 +166,8 @@ Coverage:
 | `test_query_rewrite.py` | follow-up rewrite gate, entity/number grounding guard, fallbacks; endpoints retrieve with the rewrite but answer the original |
 | `test_store_opt_out.py` | `store:false` skips turn storage + search ingest on chat/reasoning (JSON, SSE, commands, two-pass) |
 | `test_memory_relevance.py` | auto-recall relevance gate (`MEMORY_MIN_SCORE` + query-term overlap); library mode and title/URL matches exempt; 0 disables |
-| `test_pdf_text.py` · `test_document_chat.py` | PDF words keep their spaces (PyMuPDF), whole book kept for the library; a chat opened on a long upload answers from that document's best passages, contents/index pages left out |
+| `test_pdf_ocr.py` · `test_unaccent.py` | scans read by Tesseract (stubbed; one real run if installed), small pictures and failures keep the text layer, order and paragraphs; accents folded for query terms and the relevance gate |
+| `test_pdf_text.py` · `test_document_chat.py` | PDF words keep their spaces (PyMuPDF), stored order (a raised OCR word, two columns), whole book kept for the library; a chat opened on a long upload answers from that document's best passages, contents/index pages left out |
 | `test_saved_only_recall.py` | agent pre-fetch filters to user-saved sources *before* the top-k cut (`retrieve(saved_only=True)`) |
 | `test_context_block_markers.py` | stale `[W#]/[L#]` markers in stored text are stripped before reaching the model, so `Trace.renumber` can't count them as shown |
 | `test_agent.py` | tool loop core — round/call bounds, forced final answer, arg validation, duplicate suppression, tool-error containment, marker renumbering, streaming |
@@ -371,8 +372,18 @@ clip in 5 s on the i5-14600K, every word right; `small.en` 1.5 s but misheard "M
 on the first note and cached in `DATA_DIR/whisper`.
 
 **Uploaded documents** (`extract.pdf_text`, `memory.retrieve_in_source`): PDFs are read with
-PyMuPDF (`sort=True`); pypdf ran scanned books' words together ("EczemaoftheEar"), so search
-found nothing. A chat opened on an upload holds only the first `CONTEXT_CHAR_LIMIT` (12,000)
+PyMuPDF in the order the PDF stores its text (the scan's OCR order); pypdf ran scanned books'
+words together ("EczemaoftheEar"), so search found nothing. `sort=True` was dropped: it orders
+blocks by their bottom edge and scrambled about 3,000 spots per book (two-column pages, index
+entries, a small OCR word moved to the start of its line). Stored order reads a table column by
+column. **Scanned pages** (one image over 80% of the page) are read again by Tesseract
+(`OCR_LANG=Latin`, the Latin-script model, in the api image), drawn at the scan's resolution, 6 pages
+at a time: about 2.3 s a page, so a 300-page book takes ~2 min to upload. The old 2005 layer of
+Studies in Islamic Mysticism read "Ṣúfís" as "Stiffs"; Tesseract reads "Şúfís" (Ş for Ṣ: it has no
+dotted letters). A page Tesseract fails on keeps its text layer; image-only PDFs now work. Keyword
+search folds accents (`f_unaccent` in the `tsv` column, `memory.fold` on query terms and the
+auto-recall word check), so "sufis" finds "Şúfís". Library uploads (`source_type` "document") count as
+user-saved, so agent-mode chats pre-fetch them. A chat opened on an upload holds only the first `CONTEXT_CHAR_LIMIT` (12,000)
 characters, often the contents pages; the whole text is in the library. While the chat holds
 only part of it, each question searches that document alone (exact vector + keyword search on
 its `source_id`), drops contents and index pages (`is_listing`), keeps the best passages up to
@@ -454,7 +465,9 @@ flag False and are unchanged.
 | `API_KEY` | `change-me-in-production` | Bearer auth token |
 | `MEMORY_ENABLED` | `true` | Enable Postgres+pgvector RAG |
 | `AGENT_TOOLS` | `true` | Default for the per-request `agent` flag (native tool-calling loop); `false` = legacy router |
+| `OCR_ENABLED` · `OCR_LANG` · `OCR_WORKERS` | `true` · `Latin` · `6` | Re-read scanned PDF pages with Tesseract; `eng` drops accents; workers are parallel pages |
 | `MEMORY_MIN_SCORE` | `0.70` | Auto-recall relevance floor (cosine); chunks must also share a query term. `0` disables. Library mode is exempt |
+| `HNSW_EF_SEARCH` | `200` | Vector-index candidates per search (pgvector's 40 missed a book among 60k news chunks entirely); ~0.5 ms extra |
 | `DATABASE_URL` | `postgresql://llm:llm@db:5432/llmrag` | Postgres connection string |
 | `EMBED_DIM` | `768` | Embedding dimensionality (match the embed model) |
 | `REFINE_WINDOW_START` | `23:00` | Refine overnight-window start (HH:MM in `REFINE_TIMEZONE`). Empty either bound to fall back to `REFINE_AT` daily mode. |
