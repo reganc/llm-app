@@ -21,6 +21,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any
 
@@ -43,6 +44,9 @@ async def _configure_conn(conn) -> None:
     # catalog lookup after the first.
     async with conn.cursor() as cur:
         await cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        # Session-wide: every vector search on this connection looks wider
+        # than pgvector's 40 (config.hnsw_ef_search says why).
+        await cur.execute(f"SET hnsw.ef_search = {int(CFG.hnsw_ef_search)}")
     await conn.commit()
     from pgvector.psycopg import register_vector_async
     await register_vector_async(conn)
@@ -134,6 +138,15 @@ async def _migrate(conn) -> None:
     dim = CFG.embed_dim
     async with conn.cursor() as cur:
         await cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        # Keyword search ignores accents: re-read scans spell "Şúfís" and
+        # "Khurásán", typed questions say "sufis". unaccent() isn't IMMUTABLE,
+        # which a generated column needs; naming its dictionary makes it so.
+        await cur.execute("CREATE EXTENSION IF NOT EXISTS unaccent")
+        await cur.execute("""
+            CREATE OR REPLACE FUNCTION f_unaccent(text) RETURNS text
+              LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT
+              AS $$ SELECT public.unaccent('public.unaccent'::regdictionary, $1) $$
+        """)
         await cur.execute(f"""
             CREATE TABLE IF NOT EXISTS knowledge_chunks (
                 id            BIGSERIAL PRIMARY KEY,
@@ -150,9 +163,9 @@ async def _migrate(conn) -> None:
                 metadata      JSONB NOT NULL DEFAULT '{{}}'::jsonb,
                 tsv           tsvector GENERATED ALWAYS AS (
                                   setweight(to_tsvector('english',
-                                              coalesce(title,'')), 'A') ||
+                                              f_unaccent(coalesce(title,''))), 'A') ||
                                   setweight(to_tsvector('english',
-                                              coalesce(text,'')),  'B')
+                                              f_unaccent(coalesce(text,''))),  'B')
                               ) STORED
             )
         """)
@@ -172,16 +185,17 @@ async def _migrate(conn) -> None:
         """)
         row = await cur.fetchone()
         existing_expr = (row[0] or "") if row else ""
-        if row and "title" not in existing_expr.lower():
-            log.info("migrating knowledge_chunks.tsv to title+text weighted index")
+        expr = existing_expr.lower()
+        if row and ("title" not in expr or "unaccent" not in expr):
+            log.info("rebuilding knowledge_chunks.tsv: title+text, accents folded")
             await cur.execute("DROP INDEX IF EXISTS idx_knowledge_tsv")
             await cur.execute("ALTER TABLE knowledge_chunks DROP COLUMN tsv")
         await cur.execute("""
             ALTER TABLE knowledge_chunks
               ADD COLUMN IF NOT EXISTS tsv tsvector
               GENERATED ALWAYS AS (
-                  setweight(to_tsvector('english', coalesce(title,'')), 'A') ||
-                  setweight(to_tsvector('english', coalesce(text,'')),  'B')
+                  setweight(to_tsvector('english', f_unaccent(coalesce(title,''))), 'A') ||
+                  setweight(to_tsvector('english', f_unaccent(coalesce(text,''))),  'B')
               ) STORED
         """)
         await cur.execute(f"""
@@ -611,10 +625,18 @@ def _dedupe_paragraphs(text: str, *, seen: set[str] | None = None) -> str:
     return "\n\n".join(out)
 
 
+def fold(text: str) -> str:
+    """Text without accents or marks under letters ("Ṣúfís" -> "Sufis"), for
+    matching only; stored text keeps them. Postgres's f_unaccent does the same
+    for the keyword index."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text)
+                   if not unicodedata.combining(c))
+
+
 def _query_terms(query: str, *, max_terms: int = 6) -> list[str]:
     if not query:
         return []
-    cleaned = _QUERY_URL_RE.sub(" ", query)
+    cleaned = fold(_QUERY_URL_RE.sub(" ", query))
     seen: set[str] = set()
     out: list[str] = []
     for tok in _TOKEN_RE.findall(cleaned.lower()):
@@ -632,7 +654,7 @@ def _query_terms(query: str, *, max_terms: int = 6) -> list[str]:
 def _term_hits(text: str, terms: list[str]) -> set[str]:
     if not text or not terms:
         return set()
-    low = text.lower()
+    low = fold(text).lower()
     return {t for t in terms if t in low}
 
 
@@ -686,6 +708,7 @@ def _normalize_url(url: str) -> str:
 # sites, and raw conversation turns.
 USER_SAVED_SOURCE_TYPES = frozenset({
     "pdf", "txt", "docx", "md", "csv", "rtf",
+    "document",  # the SPA's Library upload (app.js memIngestFile)
     "web", "firecrawl", "crawl4ai", "youtube_transcript",
     "manual", "distilled",
 })

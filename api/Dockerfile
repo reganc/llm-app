@@ -18,9 +18,12 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     DATA_DIR=/app/data
 
+# tesseract: scanned PDF pages are read again (extract.pdf_text). The
+# Latin-script model keeps accents an old OCR layer lost ("Stiffs" for "Ṣúfís").
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         gcc g++ build-essential curl \
+        tesseract-ocr tesseract-ocr-script-latn \
  && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

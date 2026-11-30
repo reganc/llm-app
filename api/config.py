@@ -44,6 +44,7 @@ class Config:
     embed_dim: int
     db_pool_min: int
     db_pool_max: int
+    hnsw_ef_search: int
 
     search_enabled: bool
     search_always: bool
@@ -64,6 +65,9 @@ class Config:
 
     classifier_timeout: float
     context_char_limit: int
+    ocr_enabled: bool
+    ocr_lang: str
+    ocr_workers: int
     max_inject_chars: int
     num_ctx: int
     agent_tools: bool
@@ -111,6 +115,10 @@ CFG = Config(
     embed_dim=int(os.getenv("EMBED_DIM", "768")),
     db_pool_min=int(os.getenv("DB_POOL_MIN", "1")),
     db_pool_max=int(os.getenv("DB_POOL_MAX", "8")),
+    # Candidates the vector index looks at per search (pgvector default 40).
+    # At 40 a small cluster far from the rest (one book among 60k news
+    # chunks) was missed outright; 200 costs ~0.5 ms a search.
+    hnsw_ef_search=max(40, int(os.getenv("HNSW_EF_SEARCH", "200"))),
     search_enabled=os.getenv("SEARCH_ENABLED", "true").lower() == "true",
     search_always=os.getenv("SEARCH_ALWAYS", "false").lower() == "true",
     searxng_url=os.getenv("SEARXNG_URL", "http://searxng:8080").rstrip("/"),
@@ -133,6 +141,11 @@ CFG = Config(
     x_search_count=int(os.getenv("X_SEARCH_COUNT", "10")),
     classifier_timeout=float(os.getenv("CLASSIFIER_TIMEOUT", "4.0")),
     context_char_limit=int(os.getenv("CONTEXT_CHAR_LIMIT", "12000")),
+    # Scanned PDF pages are read again with Tesseract (extract.pdf_text).
+    # "Latin" is the Latin-script model: it keeps accents ("Abú Saʻíd").
+    ocr_enabled=os.getenv("OCR_ENABLED", "true").lower() == "true",
+    ocr_lang=os.getenv("OCR_LANG", "Latin"),
+    ocr_workers=max(1, int(os.getenv("OCR_WORKERS", "6"))),
     max_inject_chars=int(os.getenv("MAX_INJECT_CHARS", "5000")),
     num_ctx=int(os.getenv("NUM_CTX", "8192")),
     # Native tool-calling loop (agent.py) for /v1/chat/completions instead of

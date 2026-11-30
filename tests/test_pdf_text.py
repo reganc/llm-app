@@ -42,6 +42,36 @@ def test_lines_of_a_paragraph_are_joined_and_hyphens_rejoined():
     assert text == "The ointment should be applied morning and night."
 
 
+def test_a_small_raised_word_stays_where_it_is_on_the_line():
+    # Studies in Islamic Mysticism p.3: OCR read "Ṣúfí" as a small "iiff" set
+    # a little high at the end of "Whenever a strange". PyMuPDF's sort put it
+    # at the start of the line, so the text read "every night in iiff the house".
+    doc = pymupdf.open()
+    page = doc.new_page()
+    x = 72
+    for word in "the house of one. Whenever a strange".split(" "):
+        page.insert_text((x, 100), word, fontsize=11)
+        x += pymupdf.get_text_length(word, fontsize=11) + 4
+    page.insert_text((x + 8, 98), "Sufi", fontsize=5)
+    page.insert_text((72, 116), "arrived in the town.", fontsize=11)
+    text = extract.pdf_text(doc.tobytes())
+    assert text == "the house of one. Whenever a strange Sufi arrived in the town."
+
+
+def test_two_columns_are_read_one_after_the_other():
+    # The Practical Home Physician p.305: sorted, a right-column heading landed
+    # inside a left-column sentence ("a variable time. OR Vomiting of Blood").
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "the expectoration being", fontsize=11)
+    page.insert_text((72, 116), "streaked for a variable time.", fontsize=11)
+    page.insert_text((320, 108), "Bleeding from the Stomach.", fontsize=11)
+    page.insert_text((320, 124), "Is usually a result of", fontsize=11)
+    assert extract.pdf_text(doc.tobytes()) == (
+        "the expectoration being streaked for a variable time. "
+        "Bleeding from the Stomach. Is usually a result of")
+
+
 def test_pages_are_separate_paragraphs_and_blank_pages_dropped():
     text = extract.pdf_text(_pdf([["First page."], [], ["Third page."]]))
     assert text == "First page.\n\nThird page."

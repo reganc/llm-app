@@ -4,7 +4,11 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import os
 import re
+import shutil
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
@@ -32,25 +36,105 @@ _HEADERS = {
 
 
 _LINE_HYPHEN = re.compile(r"(\w)-\n(\w)")
-_LINE_BREAK = re.compile(r"[ \t]*\n(?!\n)[ \t]*")
+_PARAGRAPH = re.compile(r"\n[ \t]*\n\s*")
+_LINE_BREAK = re.compile(r"[ \t]*\n[ \t]*")
 _SPACES = re.compile(r"[ \t]{2,}")
+
+
+_SCAN_COVER = 0.8              # an image over this share of the page makes it a scan
+_OCR_DPI_RANGE = (150, 600)    # the scan's own resolution, kept within this
+_OCR_MAX_PIXELS = 40_000_000   # bigger renders are scaled down to this
+_OCR_TIMEOUT_S = 120
+
+
+def _ocr_available() -> bool:
+    return CFG.ocr_enabled and shutil.which("tesseract") is not None
+
+
+def _tesseract(png: bytes) -> str | None:
+    """What Tesseract reads in one page image, or None if it fails. One
+    thread per call: pages run in parallel instead."""
+    try:
+        r = subprocess.run(
+            ["tesseract", "stdin", "stdout", "-l", CFG.ocr_lang, "--psm", "3"],
+            input=png, capture_output=True, timeout=_OCR_TIMEOUT_S,
+            env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.warning("tesseract failed: %s", e)
+        return None
+    if r.returncode != 0:
+        log.warning("tesseract exited %s: %s", r.returncode,
+                    r.stderr[-300:].decode("utf-8", errors="replace"))
+        return None
+    return r.stdout.decode("utf-8", errors="replace")
+
+
+def _scan_png(page) -> bytes | None:
+    """The page drawn as a grayscale PNG at its scan's resolution, if one
+    image covers most of it; None for any other page. Drawing the page, not
+    copying the image out, handles rotation, masks and any colour space."""
+    import pymupdf
+
+    area = abs(page.rect)
+    dpi = 0.0
+    for img in page.get_images(full=True):
+        for r in page.get_image_rects(img[0]):
+            if abs(r & page.rect) >= _SCAN_COVER * area and r.width > 0:
+                dpi = max(dpi, 72 * img[2] / r.width)
+    if not dpi:
+        return None
+    dpi = min(max(dpi, _OCR_DPI_RANGE[0]), _OCR_DPI_RANGE[1])
+    pixels = area * (dpi / 72) ** 2
+    if pixels > _OCR_MAX_PIXELS:
+        dpi *= (_OCR_MAX_PIXELS / pixels) ** 0.5
+    return page.get_pixmap(dpi=int(dpi), colorspace=pymupdf.csGRAY).tobytes("png")
+
+
+def _clean(t: str) -> str:
+    """Blank lines stay paragraph breaks (Tesseract writes them); the lines
+    inside a paragraph are joined."""
+    paras = (_LINE_HYPHEN.sub(r"\1\2", p) for p in _PARAGRAPH.split(t.replace("\f", "\n\n")))
+    paras = (_SPACES.sub(" ", _LINE_BREAK.sub(" ", p)).strip() for p in paras)
+    return "\n\n".join(p for p in paras if p)
 
 
 def pdf_text(raw: bytes) -> str:
     """Text of every page, words spaced. pypdf ran the words of scanned books
     together ("EczemaoftheEar"), so neither search nor embeddings could find
-    them. PyMuPDF keeps the spaces; `sort=True` reads in visual order, which
-    keeps a recipe's ingredient beside its amount. Lines inside a paragraph
-    are joined and words hyphenated across lines rejoined."""
+    them. PyMuPDF keeps the spaces.
+
+    A scanned page is read again by Tesseract when it is installed: the old
+    text layer of Studies in Islamic Mysticism read "Ṣúfís" as "Stiffs";
+    Tesseract's Latin-script model read it "Şúfís" (Ş for Ṣ: it has no dotted
+    letters). If Tesseract fails, the page keeps its text layer.
+
+    Other pages are read in the order the PDF stores its text. `sort=True`
+    orders blocks by their bottom edge and scrambled prose ("every night in
+    iiff the house"), two-column pages and index entries; on two archive.org
+    books it matched the archive's own text less well. What stored order
+    loses: a table reads column by column, so a drug's dose is not beside its
+    name. Lines inside a paragraph are joined and words hyphenated across
+    lines rejoined."""
     import pymupdf
 
-    pages = []
-    with pymupdf.open(stream=raw, filetype="pdf") as doc:
-        for page in doc:
-            t = page.get_text("text", sort=True)
-            t = _LINE_HYPHEN.sub(r"\1\2", t)
-            t = _LINE_BREAK.sub(" ", t)
-            pages.append(_SPACES.sub(" ", t).strip())
+    ocr = _ocr_available()
+    window = CFG.ocr_workers * 2       # pages drawn ahead: bounds memory
+    pages: list[str] = []
+    read = 0
+    with pymupdf.open(stream=raw, filetype="pdf") as doc, \
+            ThreadPoolExecutor(CFG.ocr_workers) as pool:
+        for start in range(0, len(doc), window):
+            batch = []
+            for page in doc.pages(start, min(start + window, len(doc))):
+                png = _scan_png(page) if ocr else None
+                batch.append((page.get_text("text"),
+                              pool.submit(_tesseract, png) if png else None))
+            for layer, job in batch:
+                text = job.result() if job else None
+                read += text is not None
+                pages.append(_clean(layer if text is None else text))
+    if read:
+        log.info("pdf: %d of %d pages read by tesseract", read, len(pages))
     return "\n\n".join(p for p in pages if p)
 
 
@@ -174,10 +258,12 @@ async def extract_file(file: UploadFile) -> dict:
         if ext in (".txt", ".md", ".csv", ".log", ".json", ".xml", ".html"):
             text = raw.decode("utf-8", errors="replace")
         elif ext == ".pdf":
-            # A 1,200-page book takes about a second: keep it off the event loop.
+            # A 1,200-page book takes about a second, or minutes when its
+            # pages are scans read by Tesseract: keep it off the event loop.
             text = await asyncio.to_thread(pdf_text, raw)
             if not text:
-                base["error"] = "PDF appears scanned/image-only — no extractable text"
+                base["error"] = ("PDF appears scanned/image-only — no extractable text"
+                                 + (", and OCR found none" if _ocr_available() else ""))
                 return base
         elif ext == ".docx":
             import docx
