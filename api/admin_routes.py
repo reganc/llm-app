@@ -1,12 +1,15 @@
 """Search, memory, settings, system-prompt, model-listing endpoints."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+import ingest_jobs
 import memory as mem
 import ollama as oll
 import search
@@ -14,7 +17,7 @@ import x_search
 from auth import verify_api_key
 from config import (CFG, get_active_model, get_default_system_prompt_key,
                     get_search_always, set_setting)
-from extract import extract_file
+from extract import extract_file, needs_background
 from prompts import PROMPT_DESCRIPTIONS, SYSTEM_PROMPTS, get_system_prompt
 
 log = logging.getLogger("llm-api.admin")
@@ -282,6 +285,15 @@ async def memory_ingest(
     if not CFG.memory_enabled:
         raise HTTPException(503, "Memory not enabled")
     if file and file.filename:
+        raw = await file.read()
+        if await asyncio.to_thread(needs_background, raw):
+            # A big scan: read in the background (ingest_jobs), stored then.
+            job = await ingest_jobs.submit(
+                raw, filename=file.filename, kind="library",
+                options={"title": title, "source_type": source_type,
+                         "identifier": identifier or file.filename})
+            return JSONResponse({"job": ingest_jobs.public(job)}, status_code=202)
+        await file.seek(0)
         extracted = await extract_file(file)
         if extracted["error"]:
             raise HTTPException(422, extracted["error"])

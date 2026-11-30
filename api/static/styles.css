@@ -531,6 +531,33 @@ button.badge.clickable:active { transform: translateY(1px); }
   border-color: rgba(124, 92, 255, 0.4);
 }
 .type-pill.small { font-size: 10.5px; padding: 2px 7px; }
+/* Uploads read in the background (uploads.js) */
+.library-jobs {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.library-jobs[hidden] { display: none; }
+.upload-job { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+.upload-job-head { display: flex; align-items: center; gap: 8px; }
+.upload-job-name {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text); font-weight: 500;
+}
+.upload-job-cancel { padding: 2px 8px; font-size: 11.5px; }
+.upload-job-line { color: var(--muted); font-variant-numeric: tabular-nums; }
+.upload-job.failed .upload-job-line { color: var(--red); }
+.upload-job-bar {
+  height: 4px; border-radius: 2px; overflow: hidden;
+  background: var(--border);
+}
+.upload-job-bar span {
+  display: block; height: 100%;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+.upload-job.queued .upload-job-bar span { background: var(--border-strong); }
 .library-list {
   flex: 1; overflow-y: auto;
   padding: 6px;

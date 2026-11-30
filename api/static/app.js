@@ -5,6 +5,7 @@ import { routineRequest } from "./routine-phrases.js";
 import { initRoutines } from "./routines.js";
 import { initApps } from "./apps.js";
 import { initActions } from "./actions.js";
+import { initUploads } from "./uploads.js";
 import { initSkills } from "./skills.js";
 
 // ─────────────────────── State ───────────────────────
@@ -161,6 +162,9 @@ const api = {
     return api.raw("/v1/ingest/document/conversation", { method: "POST", body: fd })
       .then(async r => { if (!r.ok) throw new Error(await r.text()); return r.json(); });
   },
+  // Big scanned PDFs come back as {job} (202) and are read in the background.
+  ingestJobs: () => api.json("/v1/ingest/jobs"),
+  cancelIngestJob: (id) => api.json(`/v1/ingest/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   // Memory-only ingestion (no conversation created).
   memIngestFile: (file, title) => {
     const fd = new FormData();
@@ -555,6 +559,10 @@ async function ingestFile(file) {
   setStreaming(true, `Ingesting ${file.name}…`);
   try {
     const r = await api.ingestDoc(file);
+    if (r.job) {
+      Uploads.started(r.job);
+      return;
+    }
     toast(`Ingested "${file.name}" — saved to memory`, "success");
     await refreshConvs();
     await refreshHealth();
@@ -1153,6 +1161,7 @@ async function openLibrary() {
       <p>Select a source to read its full content.</p>
     </div>`;
   $("#libraryModal").showModal();
+  Uploads.render();
   await refreshLibrary();
 }
 
@@ -1357,7 +1366,11 @@ function bindLibrary() {
     e.target.value = "";
     if (!file) return;
     try {
-      await api.memIngestFile(file, file.name);
+      const r = await api.memIngestFile(file, file.name);
+      if (r.job) {
+        Uploads.started(r.job);
+        return;
+      }
       toast(`Saved "${file.name}" to memory`, "success");
       await refreshLibrary();
       await refreshHealth();
@@ -1565,6 +1578,15 @@ function bindDialogDismiss() {
 const Skills = initSkills({ $, el, api, toast });
 const Apps = initApps({ $, el, api });
 const Actions = initActions({ $, el, api, toast });
+const Uploads = initUploads({
+  $, el, api, toast, toastAction,
+  onLibraryChanged: () => {
+    refreshHealth();
+    if ($("#libraryModal").open) refreshLibrary().catch(() => {});
+  },
+  onChatsChanged: () => refreshConvs(),
+  openConversation: (id) => id && loadConversation(id),
+});
 const Routines = initRoutines({ $, el, api, toast, skills: Skills });
 
 async function boot() {
@@ -1585,6 +1607,7 @@ async function boot() {
     Routines.refreshUnread()]);
   Apps.refresh();
   Actions.refresh();
+  Uploads.refresh();
   renderLastSearch();
   newQuickChat();
 }
