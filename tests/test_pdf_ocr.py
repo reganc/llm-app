@@ -122,3 +122,29 @@ def test_real_tesseract_reads_a_scan():
     text = extract.pdf_text(doc.tobytes())
     assert "Sufis met every night" in text
     assert "Stiffs" not in text
+
+
+def test_a_compound_split_across_lines_keeps_its_hyphen(ocr):
+    """The Path of Purity's "earth-element" was stored as "earthelement"
+    where a line broke inside it."""
+    _, answers = ocr
+    answers.extend(["The earth-element is hard.",
+                    "Of the earth-\nelement and the water-element. A medita-\ntion on it."])
+    doc = pymupdf.open()
+    _scan_page(doc)
+    _scan_page(doc)
+    text = extract.pdf_text(doc.tobytes())
+    assert text == ("The earth-element is hard.\n\n"
+                    "Of the earth-element and the water-element. A meditation on it.")
+    assert extract.LINE_END_HYPHEN not in text
+
+
+def test_a_split_word_joins_when_the_text_writes_it_joined_more_often():
+    pages = [extract._clean(t) for t in
+             ("A well-known saying, wellknown and wellknown again.", "It was well-\nknown.")]
+    assert extract.join_pages(pages).endswith("It was wellknown.")
+
+
+def test_a_split_word_never_seen_elsewhere_is_joined():
+    pages = [extract._clean("Self-\ncontrol and medita-\ntion.")]
+    assert extract.join_pages(pages) == "Selfcontrol and meditation."

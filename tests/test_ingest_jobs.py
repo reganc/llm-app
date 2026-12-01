@@ -125,6 +125,17 @@ def test_a_library_job_stores_the_book_and_cleans_up(jobs):
     assert left == {"job.json"}                         # the upload is not kept
 
 
+def test_a_job_keeps_a_compound_split_across_lines(jobs, monkeypatch):
+    """The book is put together from saved pages, so line-end hyphens are
+    decided over the whole book, as for a normal upload."""
+    answers = iter(["The earth-element is hard.", "Of the earth-\nelement. A medita-\ntion."])
+    monkeypatch.setattr(extract, "_tesseract", lambda png: next(answers))
+    ingest_jobs.create(_scan_pdf(2), filename="b.pdf", kind="library",
+                       options={"title": "B", "source_type": "document", "identifier": "b.pdf"})
+    _run_all()
+    assert jobs[0]["text"] == "The earth-element is hard.\n\nOf the earth-element. A meditation."
+
+
 def test_a_chat_job_opens_the_chat_when_ready(jobs):
     job = ingest_jobs.create(_scan_pdf(2), filename="scan.pdf", kind="chat",
                              options={"conversation_name": "", "system_prompt_key": "default"})
