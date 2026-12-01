@@ -31,6 +31,7 @@ from pathlib import Path
 import memory as mem
 import ocr_worker
 from config import CFG, DATA_DIR
+from extract import join_pages
 
 log = logging.getLogger("llm-api.ingest_jobs")
 
@@ -258,7 +259,7 @@ async def _run(job: dict) -> None:
         return
     pages = ocr_worker.read_pages(job_dir)
     job = _save({**job, "pages_done": len(pages)})
-    text = "\n\n".join(t for _, t in sorted(pages.items()) if t.strip())
+    text = join_pages(t for _, t in sorted(pages.items()))
     if not text:
         _finish(job, "failed", error="no text could be read from this PDF, even with OCR")
         return

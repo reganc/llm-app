@@ -8,9 +8,10 @@ import os
 import re
 import shutil
 import subprocess
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 
 import httpx
 from fastapi import UploadFile
@@ -36,6 +37,11 @@ _HEADERS = {
 
 
 _LINE_HYPHEN = re.compile(r"(\w)-\n(\w)")
+# A hyphen at a line end is kept as this mark until the whole book is read:
+# only then can join_pages tell "medita-tion" from "earth-element".
+LINE_END_HYPHEN = "\u00ad"            # soft hyphen
+_MARKED = re.compile(rf"(\w+){LINE_END_HYPHEN}(\w+)")
+_WORD = re.compile(r"\w+(?:-\w+)*")
 _PARAGRAPH = re.compile(r"\n[ \t]*\n\s*")
 _LINE_BREAK = re.compile(r"[ \t]*\n[ \t]*")
 _SPACES = re.compile(r"[ \t]{2,}")
@@ -104,8 +110,9 @@ def _scan_png(page) -> bytes | None:
 
 def _clean(t: str) -> str:
     """Blank lines stay paragraph breaks (Tesseract writes them); the lines
-    inside a paragraph are joined."""
-    paras = (_LINE_HYPHEN.sub(r"\1\2", p) for p in _PARAGRAPH.split(t.replace("\f", "\n\n")))
+    inside a paragraph are joined, a hyphen at a line end marked for
+    join_pages."""
+    paras = (_LINE_HYPHEN.sub(rf"\1{LINE_END_HYPHEN}\2", p) for p in _PARAGRAPH.split(t.replace("\f", "\n\n")))
     paras = (_SPACES.sub(" ", _LINE_BREAK.sub(" ", p)).strip() for p in paras)
     return "\n\n".join(p for p in paras if p)
 
@@ -158,6 +165,30 @@ def iter_pdf_pages(raw: bytes, *, skip: frozenset[int] = frozenset()) -> Iterato
         log.info("pdf: %d of %d pages read by tesseract", read, len(todo))
 
 
+def _resolve_hyphens(text: str) -> str:
+    """A word split by a hyphen at a line end is joined ("medita-tion"),
+    unless the text elsewhere writes it with the hyphen more often than
+    without. Joining them all wrote The Path of Purity's "earth-element"
+    (65 times mid-line) as "earthelement" 17 times, which search for "earth
+    element" missed. No dictionary: a compound the text never writes
+    elsewhere is joined, like before."""
+    if LINE_END_HYPHEN not in text:
+        return text
+    seen = Counter(w.lower() for w in _WORD.findall(_MARKED.sub(" ", text)))
+
+    def resolve(m: re.Match) -> str:
+        a, b = m.group(1), m.group(2)
+        hyphenated = seen[f"{a}-{b}".lower()]
+        return f"{a}-{b}" if hyphenated > seen[(a + b).lower()] else a + b
+
+    return _MARKED.sub(resolve, text).replace(LINE_END_HYPHEN, "")
+
+
+def join_pages(pages: Iterable[str]) -> str:
+    """The book's text from its cleaned pages (iter_pdf_pages), in order."""
+    return _resolve_hyphens("\n\n".join(t for t in pages if t.strip()))
+
+
 def pdf_text(raw: bytes) -> str:
     """Text of every page, words spaced. pypdf ran the words of scanned books
     together ("EczemaoftheEar"), so neither search nor embeddings could find
@@ -174,8 +205,8 @@ def pdf_text(raw: bytes) -> str:
     books it matched the archive's own text less well. What stored order
     loses: a table reads column by column, so a drug's dose is not beside its
     name. Lines inside a paragraph are joined and words hyphenated across
-    lines rejoined."""
-    return "\n\n".join(t for _, t in iter_pdf_pages(raw) if t)
+    lines rejoined (join_pages)."""
+    return join_pages(t for _, t in iter_pdf_pages(raw))
 
 
 def truncate(text: str, limit: int | None = None) -> tuple[str, bool]:
