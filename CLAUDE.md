@@ -78,6 +78,7 @@ llm-app/
 │   ├── finetune.py             # /v1/finetune Unsloth jobs
 │   ├── admin_routes.py         # /v1/models, /v1/settings, /v1/search, /v1/memory
 │   ├── auth.py                 # Bearer auth dependency
+│   ├── static_files.py         # /static served with no-cache, so updates reach open tabs
 │   └── static/                 # Brand-new SPA (vanilla JS, no build step)
 │       ├── index.html
 │       ├── app.js
@@ -193,6 +194,7 @@ Coverage:
 | `test_hub.py` | app list rules (privacy required, only host.docker.internal), privacy rule, file cards (stale, invalid, path), adapters, failures contained, /apps and briefing text |
 | `test_voice.py` | voice notes: shown back then answered, spoken commands stay questions, refusals, length limit, failures and transcripts never logged, one at a time |
 | `test_images.py` · `test_image_chat.py` | only attached images (no URLs), size/pixel limits, metadata dropped, endpoints, search only when asked |
+| `test_static_cache.py` | `/static` files are sent with `Cache-Control: no-cache` (re-checked each load, 304 when unchanged), so an update never runs with an old `app.js` |
 | `test_render_md.py` | the SPA's markdown never emits HTML from the text (needs node, else skipped) |
 | `test_eval_scoring.py` | `evals/scoring.py` — citation validity, routing/content checks, summary + compare |
 | `test_replay.py` | `evals/replay.py` model replay — which real questions with what history, flaws vs neutral differences, regressions first, results 0600 |

@@ -13,7 +13,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -45,6 +44,7 @@ from ingest import router as ingest_router
 from notify import router as notify_router
 from refine import router as refine_router
 from routines import router as routines_router
+from static_files import RevalidatedStaticFiles
 from hub import router as hub_router
 from mcp_server import router as mcp_router
 from actions_api import router as actions_router
@@ -256,7 +256,7 @@ async def get_metrics():
 
 
 # ── Static UI ────────────────────────────────────────────────────────────────
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.mount("/static", RevalidatedStaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.get("/", include_in_schema=False)
