@@ -26,6 +26,7 @@ class FakeOllama:
     def __init__(self, fail_after: int | None = None):
         self.requests: list[dict] = []
         self.fail_after = fail_after
+        self.vram = 100
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -41,7 +42,10 @@ class FakeOllama:
                 self.wfile.write(data)
 
             def do_GET(self):
-                if self.path == "/api/version":
+                if self.path == "/api/ps":
+                    self._send(200, {"models": [{"name": MODEL, "model": MODEL,
+                                                 "size": 100, "size_vram": fake.vram}]})
+                elif self.path == "/api/version":
                     self._send(200, {"version": "0.0-test"})
                 elif self.path == "/api/tags":
                     self._send(200, {"models": [{"name": MODEL, "model": MODEL}]})
@@ -297,3 +301,32 @@ def test_out_of_range_limit_is_refused_before_anything_runs(ollama, gpu):
     with pytest.raises(SystemExit):
         gb.main(["--url", ollama.url, "--model", MODEL, "--limits", "250"])
     assert gpu.history == [] and ollama.requests == []
+
+
+# ── things that make the numbers wrong ──────────────────────────────────────
+
+def test_driver_mismatch_says_reboot(monkeypatch, capsys):
+    monkeypatch.setattr(gb, "nvidia_smi", lambda *a, **k: SimpleNamespace(
+        returncode=18, stdout="Failed to initialize NVML: Driver/library version "
+        "mismatch\nNVML library version: 595.112", stderr=""))
+    with pytest.raises(SystemExit):
+        gb.gpu_info(0)
+    assert "Reboot" in capsys.readouterr().err
+
+
+def test_gpu_share_from_ollama_ps():
+    ps = {"models": [{"name": MODEL, "model": MODEL, "size": 200, "size_vram": 50}]}
+    assert gb.gpu_share(ps, MODEL) == 0.25
+    assert gb.gpu_share(ps, "other:1b") is None
+    assert gb.gpu_share({"models": [{"name": MODEL, "size": 200}]}, MODEL) == 0
+
+
+def test_model_partly_on_cpu_is_warned(ollama, capsys):
+    ollama.vram = 40
+    gb.main(["--url", ollama.url, "--model", MODEL, "--no-power", "--runs", "1"])
+    assert "only 40% of the model is on the GPU" in capsys.readouterr().out
+
+
+def test_model_fully_on_gpu_is_not_warned(ollama, capsys):
+    gb.main(["--url", ollama.url, "--model", MODEL, "--no-power", "--runs", "1"])
+    assert "on the GPU" not in capsys.readouterr().out

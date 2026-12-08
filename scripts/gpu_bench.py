@@ -146,8 +146,27 @@ def gpu_info(gpu: int) -> dict:
     r = nvidia_smi("-i", str(gpu), f"--query-gpu={','.join(INFO_FIELDS)}",
                    "--format=csv,noheader,nounits")
     if r.returncode != 0:
-        die(f"nvidia-smi failed: {(r.stderr or r.stdout).strip()}")
+        die(f"nvidia-smi failed: {(r.stderr or r.stdout).strip()}"
+            + smi_hint(r.stderr + r.stdout))
     return parse_info(r.stdout)
+
+
+def smi_hint(text: str) -> str:
+    """Advice for the nvidia-smi failures that have a known fix."""
+    if "version mismatch" in text.lower():
+        return ("\n\nThe NVIDIA driver was updated but the old one is still loaded "
+                "(usually an automatic upgrade). Reboot to load the new one. Until "
+                "then, a restarted Ollama container cannot use the GPU and runs on "
+                "the CPU.")
+    return ""
+
+
+def gpu_share(ps: dict, model: str) -> float | None:
+    """Fraction of the loaded model held in VRAM (Ollama's /api/ps), or None."""
+    for m in ps.get("models", []):
+        if model in (m.get("name"), m.get("model")) and m.get("size"):
+            return (m.get("size_vram") or 0) / m["size"]
+    return None
 
 
 def parse_info(line: str) -> dict:
@@ -498,7 +517,16 @@ def main(argv: list[str] | None = None) -> int:
 
         bench = Bench(a, model, sampler)
         first = bench.request("generation", None)
-        print(f"loaded ({first.speed['load_s']:.1f} s to load the model)\n")
+        print(f"loaded ({first.speed['load_s']:.1f} s to load the model)")
+        try:
+            share = gpu_share(http_json(f"{a.url}/api/ps", timeout=5), model)
+        except (urllib.error.URLError, OSError, ValueError):
+            share = None
+        if share is not None and share < 0.99:
+            print(f"warning: only {share:.0%} of the model is on the GPU; the rest "
+                  "runs on the CPU, so these numbers are not the GPU's. Check "
+                  "`docker logs ollama` for CUDA errors, or other models using VRAM.")
+        print()
 
         for limit in a.limits or [None]:
             if limit is not None:
