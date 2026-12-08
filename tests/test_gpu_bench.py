@@ -330,3 +330,16 @@ def test_model_partly_on_cpu_is_warned(ollama, capsys):
 def test_model_fully_on_gpu_is_not_warned(ollama, capsys):
     gb.main(["--url", ollama.url, "--model", MODEL, "--no-power", "--runs", "1"])
     assert "on the GPU" not in capsys.readouterr().out
+
+
+def test_env_is_found_from_the_folder_it_runs_in(tmp_path, monkeypatch):
+    elsewhere = tmp_path / "scripts"
+    elsewhere.mkdir()
+    stack = tmp_path / "llm-app"
+    stack.mkdir()
+    (stack / ".env").write_text('API_KEY=k\nDEFAULT_MODEL="mine:7b"\n')
+    monkeypatch.setattr(gb, "ROOT", tmp_path / "nowhere")
+    monkeypatch.chdir(stack)
+    assert gb.dotenv("DEFAULT_MODEL") == "mine:7b"
+    monkeypatch.chdir(elsewhere)
+    assert gb.dotenv("DEFAULT_MODEL") == ""

@@ -88,12 +88,14 @@ def die(msg: str, code: int = 1):
 
 
 def dotenv(name: str) -> str:
-    """Value of NAME in llm-app/.env, or ""."""
-    env = ROOT / ".env"
-    if env.exists():
-        for line in env.read_text().splitlines():
-            if line.startswith(f"{name}="):
-                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    """Value of NAME in llm-app/.env, or "". Looks next to this script's folder
+    first, then in the folder it is run from, so a copy kept elsewhere (e.g.
+    ~/scripts) still finds the stack's settings when run from llm-app/."""
+    for env in dict.fromkeys([ROOT / ".env", Path.cwd() / ".env"]):
+        if env.is_file():
+            for line in env.read_text().splitlines():
+                if line.startswith(f"{name}="):
+                    return line.split("=", 1)[1].strip().strip('"').strip("'")
     return ""
 
 
