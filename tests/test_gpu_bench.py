@@ -135,7 +135,7 @@ def test_joules_per_token_only_for_generation():
 
 def test_table_compares_to_the_first_limit():
     def summ(limit, tps):
-        return {"limit_w": limit, "gen_tps": tps, "gen_tps_min": tps, "gen_tps_max": tps,
+        return {"prompt_cached": 0, "limit_w": limit, "gen_tps": tps, "gen_tps_min": tps, "gen_tps_max": tps,
                 "prompt_tps": 1000, "gen_avg_w": 100, "gen_peak_w": 110,
                 "j_per_token": 2, "sm_mhz": 1800, "mem_mhz": 7500, "max_temp_c": 60}
     out = gb.table([summ(170, 50.0), summ(130, 45.0)])
@@ -143,9 +143,28 @@ def test_table_compares_to_the_first_limit():
 
 
 def test_long_document_is_deterministic_and_long():
-    doc = gb.long_document()
-    assert doc == gb.long_document()
+    doc = gb.long_document(3)
+    assert doc == gb.long_document(3)
     assert len(doc.split()) > 2500  # roughly 4k tokens
+
+
+def test_every_line_differs_between_runs():
+    """No passage repeats from one run to the next, so Ollama has nothing to reuse."""
+    for a, b in [(1, 2), (3, 5), (7, 70)]:
+        la = gb.long_document(a).splitlines()[2:-2]
+        lb = gb.long_document(b).splitlines()[2:-2]
+        assert len(la) == len(lb) == 200
+        assert all(x != y for x, y in zip(la, lb))
+        assert not set(la) & set(lb)
+
+
+def test_cached_prompt_runs_are_left_out():
+    def prompt_run(tps):
+        return gb.Run("prompt", 170, {"prompt_tps": tps}, gb.summarize_power([]))
+    step = gb.Step(170, [prompt_run(1700.0), prompt_run(104_000.0), prompt_run(1710.0)])
+    s = gb.step_summary(step)
+    assert s["prompt_tps"] == 1705 and s["prompt_cached"] == 1
+    assert not gb.Run("generation", 170, {"gen_tps": 99_999.0}, {}).cached
 
 
 def test_model_comes_from_the_flag_first():
@@ -171,6 +190,8 @@ def test_speed_only_run_against_ollama(ollama, tmp_path, capsys):
         assert req["options"]["temperature"] == 0 and "num_ctx" not in req["options"]
     prompts = [r["messages"][0]["content"] for r in ollama.requests]
     assert len(set(prompts)) == len(prompts), "every prompt must start differently"
+    docs = [p.splitlines()[5] for p in prompts if "sensor log" in p]
+    assert len(docs) == 2 and docs[0] != docs[1], "documents must differ inside"
     data = json.loads(out.read_text())
     assert data["label"] == "base" and data["summary"][0]["gen_tps"] == 50
     assert data["summary"][0]["prompt_tps"] == 1000

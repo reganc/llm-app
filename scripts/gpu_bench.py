@@ -63,21 +63,30 @@ GEN_PROMPT = ("Explain in detail how a GPU executes a large language model, from
               "Write at least 800 words.")
 
 
-def long_document(records: int = 200) -> str:
-    """A deterministic ~4,000-token document with one clear answer to find."""
-    lines = [f"Record {i}: the sensor at station {i} read {(i * 37) % 97} units "
-             f"at {(i * 7) % 24:02d}:{(i * 13) % 60:02d}, status "
-             f"{'nominal' if i % 5 else 'check'}."
+def long_document(variant: int = 0, records: int = 200) -> str:
+    """A ~4,000-token document with one clear answer to find. Every line's
+    numbers depend on `variant`, so no two runs share more than a few words in
+    a row: Ollama can reuse cached work for a matching passage even after a
+    different start (it measured 104,000 tokens/s), so changing only the first
+    word is not enough."""
+    lines = [f"Record {i}: the sensor at station {i} read "
+             f"{(i * 37 + variant * 53) % 97} units at "
+             f"{(i * 7 + variant) % 24:02d}:{(i * 13 + variant * 17) % 60:02d}, "
+             f"status {'nominal' if (i + variant) % 5 else 'check'}."
              for i in range(1, records + 1)]
     return ("Here is a sensor log.\n\n" + "\n".join(lines)
             + "\n\nWhich station had the highest reading? Answer in one sentence.")
 
 
 WORKLOADS = {
-    # name: (prompt builder, num_predict or None for --tokens)
-    "generation": (lambda: GEN_PROMPT, None),
+    # name: (prompt builder taking the run number, num_predict or None for --tokens)
+    "generation": (lambda n: GEN_PROMPT, None),
     "prompt": (long_document, 32),
 }
+
+# Faster than any single GPU reads a prompt into a model this size: a prompt
+# run above it was served from Ollama's cache, not measured.
+PLAUSIBLE_PROMPT_TPS = 30_000
 
 
 # ── small helpers ────────────────────────────────────────────────────────────
@@ -332,6 +341,12 @@ class Run:
         return self.speed["gen_tps" if self.workload == "generation" else "prompt_tps"]
 
     @property
+    def cached(self) -> bool:
+        """A prompt run too fast to be real: Ollama reused earlier work."""
+        return (self.workload == "prompt" and self.tps is not None
+                and self.tps > PLAUSIBLE_PROMPT_TPS)
+
+    @property
     def joules_per_token(self) -> float | None:
         if self.workload != "generation" or not self.tps or not self.power["avg_w"]:
             return None
@@ -353,7 +368,8 @@ def median(xs) -> float | None:
 
 
 def step_summary(step: Step) -> dict:
-    gen, pre = step.of("generation"), step.of("prompt")
+    gen = step.of("generation")
+    pre = [r for r in step.of("prompt") if not r.cached]
     return {
         "limit_w": step.limit_w,
         "gen_tps": median(r.tps for r in gen),
@@ -369,6 +385,7 @@ def step_summary(step: Step) -> dict:
         "max_temp_c": max((r.power["max_temp_c"] for r in step.runs
                            if r.power["max_temp_c"]), default=None),
         "j_per_token": median(r.joules_per_token for r in gen),
+        "prompt_cached": sum(r.cached for r in step.of("prompt")),
     }
 
 
@@ -408,7 +425,7 @@ class Bench:
         # A different first word each time: Ollama reuses the KV cache for a
         # repeated prefix, which would make every prompt run after the first
         # look faster than it is.
-        prompt = f"Run {self.counter}. {build()}"
+        prompt = f"Run {self.counter}. {build(self.counter)}"
         t0 = time.monotonic()
         resp = chat(self.a.url, self.model, prompt, fixed or self.a.tokens,
                     self.a.num_ctx, self.a.timeout)
@@ -427,7 +444,8 @@ class Bench:
                 r = self.request(wl, limit_w)
                 step.runs.append(r)
                 print(f"    run {i + 1}/{self.a.runs} {wl:<10} "
-                      f"{fmt(r.tps, ' tok/s'):>12}  {fmt(r.power['avg_w'], ' W'):>8}",
+                      f"{fmt(r.tps, ' tok/s'):>12}  {fmt(r.power['avg_w'], ' W'):>8}"
+                      + ("  (cached: not counted)" if r.cached else ""),
                       flush=True)
         return step
 
@@ -562,6 +580,11 @@ def main(argv: list[str] | None = None) -> int:
     print(table(summaries))
     print("\ngen = generation speed (chat); prompt = reading a long prompt. "
           "J/token = average watts ÷ tokens/s while generating (lower is better).")
+    cached = sum(s["prompt_cached"] for s in summaries)
+    if cached:
+        print(f"\nwarning: {cached} prompt run(s) were faster than "
+              f"{PLAUSIBLE_PROMPT_TPS:,} tokens/s, so Ollama reused cached work "
+              "instead of reading the prompt; they are left out of 'prompt tok/s'.")
 
     if a.json:
         out = {"label": a.label, "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
