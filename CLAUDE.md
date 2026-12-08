@@ -134,6 +134,11 @@ curl http://localhost:8030/v1/chat/completions \
 
 # GPU usage
 nvidia-smi
+
+# Tokens/s and watts per token, optionally at several power limits
+# (restores the original limit at the end; see the script's header)
+python3 scripts/gpu_bench.py
+sudo python3 scripts/gpu_bench.py --limits 170,150,130,110
 ```
 
 ## API Endpoints (llm-api :8030)
@@ -198,6 +203,7 @@ Coverage:
 | `test_render_md.py` | the SPA's markdown never emits HTML from the text (needs node, else skipped) |
 | `test_eval_scoring.py` | `evals/scoring.py` — citation validity, routing/content checks, summary + compare |
 | `test_replay.py` | `evals/replay.py` model replay — which real questions with what history, flaws vs neutral differences, regressions first, results 0600 |
+| `test_gpu_bench.py` | `scripts/gpu_bench.py` — tokens/s from Ollama's timings, nvidia-smi parsing, a fresh prompt each run (no cache hits), the original power limit put back after errors and Ctrl-C |
 | `test_reasoning_endpoint.py` | `/v1/chat/reasoning`, JSON **and** SSE — budget floor, `think:true`, timeout, search-off default, memory write guards, auth |
 
 All are offline: Ollama, search and memory are stubbed, and the endpoint
