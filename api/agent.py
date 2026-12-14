@@ -97,8 +97,6 @@ _LIBRARY_CATALOG = {
 }
 _CATALOG_LIMIT = 30
 _CATALOG_ALL = {"all", "everything", "*", "any", "anything"}
-# Source types as the model should read them: "manual" is a note the user wrote.
-_CATALOG_KINDS = {"manual": "note", "distilled": "note", "document": "upload"}
 
 TOOL_GUIDANCE = (
     "\n\nYou can call tools: web_search for current or unknown facts, "
@@ -279,39 +277,12 @@ async def _library_search(query: str, trace: Trace) -> str:
 async def _library_catalog(query: str, trace: Trace) -> str:
     topic = None if query.lower().strip(" .\"'") in _CATALOG_ALL else query
     found = await mem.catalog(topic, limit=_CATALOG_LIMIT)
-    entries, total = found.get("entries") or [], int(found.get("total") or 0)
-    if not entries:
+    if not found.get("entries"):
         return "The library has no uploaded files or notes."
-    chunks = [{"title": e["title"], "identifier": e["identifier"],
-               "score": e.get("score") or 0.0,
-               "source_type": e["source_type"], "timestamp": e.get("timestamp", ""),
-               "text": e["summary"]} for e in entries]
+    chunks = mem.catalog_chunks(found, topic)
     trace.library_chunks.extend(chunks)
     trace.add_library_sources(chunks)
-    return trace.renumber(catalog_block(entries, total, topic))
-
-
-def catalog_block(entries: list[dict], total: int, topic: str | None) -> str:
-    """The catalog as the model sees it; markers start at [L1] (renumbered)."""
-    order = f"most relevant to {topic!r} first" if topic else "newest first"
-    lines = [
-        f"LIBRARY CATALOG: {total} uploaded files and notes, {order}. These are the "
-        "only ones there are. Each [L#] is ONE source; cite it when you name it. The "
-        "summaries were written automatically when the file was saved and can be wrong "
-        "on details. Publication years are not recorded: never state one a summary "
-        "does not give. If none is about the topic, say so: don't stretch one to fit. "
-        "To read what a book says, call library_search.",
-    ]
-    for i, e in enumerate(entries, 1):
-        kind = _CATALOG_KINDS.get(e["source_type"], e["source_type"])
-        count = f"{e['passages']:,} passage{'' if e['passages'] == 1 else 's'}"
-        lines.append(f"\n[L{i}] {e['title']} ({kind}, {count})")
-        lines.append(f"     {e['summary'] or '(no summary yet)'}")
-        if e.get("topics"):
-            lines.append(f"     Topics: {', '.join(e['topics'])}")
-    if total > len(entries):
-        lines.append(f"\n…and {total - len(entries)} more not shown.")
-    return "\n".join(lines)
+    return trace.renumber(mem.catalog_block(chunks, tools=True))
 
 
 async def execute(call: dict, trace: Trace, *, allowed: set[str], store: bool) -> dict:
