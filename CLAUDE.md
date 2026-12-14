@@ -176,6 +176,7 @@ Coverage:
 | `test_saved_only_recall.py` | agent pre-fetch filters to user-saved sources *before* the top-k cut (`retrieve(saved_only=True)`) |
 | `test_library_book_summaries.py` | library search includes each source's refine summary (chunk_index −1; not in document chats or `retrieve_deep`); uploads labelled "Refined Title (file.pdf)" |
 | `test_library_catalog.py` | `library_catalog`: offered with `library_search`, entries numbered and recorded like other library sources (citation retry applies), notes called notes, no invented years, "none" said plainly, `all` newest first, ranking and labels in `memory.catalog` |
+| `test_catalog_library_mode.py` | library mode: catalog questions vs content questions, topic only when one is named, catalog rendered with its own preamble, content questions keep the passage search |
 | `test_upload_floor.py` | uploads and notes clear `library_search` at `MEMORY_MIN_SCORE_UPLOADS`, other sources and auto-recall at `MEMORY_MIN_SCORE`; query word still required; never raises the bar |
 | `test_query_topics_note.py` | the QUERY TOPICS note lists subject words only ("book", "name"… are not topics), counts a block's title, says it is not for the answer; connection questions keep the full note |
 | `test_context_block_markers.py` | stale `[W#]/[L#]` markers in stored text are stripped before reaching the model, so `Trace.renumber` can't count them as shown |
@@ -223,7 +224,10 @@ and the `[SEARCH:]` sentinel with native Ollama tool calling. Tools are
 read-only: `web_search`, `library_search` (relevance-gated) and `library_catalog`
 (every upload and note, one entry each: refined title, summary, topics; most
 relevant to the topic first, no cutoff, since a topic's right book can score
-below an unrelated one; says publication years are not recorded). At most 3
+below an unrelated one; says publication years are not recorded). Library mode
+("in my library", no tools) answers questions about what the library holds
+(`chat.catalog_question`: "which books…", "what's in my library", not "what does it
+say") from the same catalog, with its own preamble, instead of passages from 6 sources. At most 3
 rounds / 4 tool calls; the final round offers no tools so it always answers.
 Invalid, duplicate or failing calls return an error result to the model
 instead of raising. Citation markers are renumbered across calls

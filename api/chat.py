@@ -55,10 +55,40 @@ _LIBRARY_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Questions about what the library holds, not what it says: library mode
+# answers them from the catalog (every upload and note) instead of passages
+# from at most _LIBRARY_TOP_SOURCES sources ("List everything in my library"
+# saw 6 of 22).
+_CATALOG_QUESTION_RE = re.compile(
+    r"\b(which|what|list|any|how many|is there|are there)\b[^.?!]{0,40}?"
+    r"\b(books?|documents?|docs|files?|texts?|pdfs?|uploads?|titles?|notes)\b"
+    r"|\bwhat(?:'s| is| do i have)? in (?:my|the) library\b"
+    r"|\blist (?:all|everything)\b",
+    re.IGNORECASE)
+_CONTENT_QUESTION_RE = re.compile(
+    r"\b(say|says|said|mention|mentions|mentioned|quote|quotes|explain|explains|"
+    r"argue|argues|describe|describes)\b", re.IGNORECASE)
+_TOPIC_WORD_RE = re.compile(
+    r"\b(about|on|regarding|concerning|covering|related to|from|by)\b", re.IGNORECASE)
+
+
+def catalog_question(query: str) -> bool:
+    """Whether `query` asks what the library holds rather than what it says."""
+    return bool(_CATALOG_QUESTION_RE.search(query or "")
+                and not _CONTENT_QUESTION_RE.search(query or ""))
+
+
+def catalog_topic(query: str) -> str | None:
+    """The question itself to rank the catalog by, or None to list newest
+    first when it names no topic ("What's in my library?")."""
+    return query if _TOPIC_WORD_RE.search(query or "") else None
+
+
 # Library mode uses source-aware deep retrieval — a smaller number of
 # *sources* with full in-document context, instead of many disjoint chunks.
 _LIBRARY_TOP_SOURCES = 6
 _LIBRARY_MAX_CHARS = 12000
+_CATALOG_LIMIT = 30
 _LIBRARY_CANDIDATES = 80
 
 # Pull URLs out of free-form queries so we can do exact-id lookups against
@@ -345,7 +375,19 @@ def _library_block_prompt(memory_block: str, *, primary: bool) -> str:
     training data instead of the saved corpus, AND we trust the caller's
     ``mem.build_context_block`` budget (no extra ``_trim``) so deep bundles
     aren't truncated below their intended size.
+
+    A catalog (`mem.catalog_block`) gets its own preamble: the passage rules
+    ("the closest match is [L#]") had the model suggest a cookbook might be
+    "cataloged under a different title" in a list of every upload.
     """
+    if memory_block.startswith("LIBRARY CATALOG"):
+        return (
+            "THE USER'S LIBRARY CATALOG — the complete list of the files and notes "
+            "the user uploaded. Answer from it: name each source that matches the "
+            "question with its [L#] marker and what its summary says it is about. "
+            "If none matches, say plainly that none does. Never suggest a source "
+            "might exist under another title: this list is everything.\n\n"
+        ) + memory_block
     if primary:
         head = (
             "RELEVANT CONTEXT FROM THE USER'S LIBRARY — documents and pages the user "
@@ -585,6 +627,14 @@ async def _resolve_context(query: str, command: str | None,
             if not command:
                 command = "library"
                 intent_signals.append("library_via_title")
+
+    if (command == "library" and query and not urls and not title_matches
+            and catalog_question(query)):
+        topic = catalog_topic(query)
+        found = await mem.catalog(topic, limit=_CATALOG_LIMIT)
+        if found.get("entries"):
+            intent_signals.append("library_catalog")
+            return None, mem.catalog_chunks(found, topic), False, intent_signals, command
 
     if command == "library":
         chunks: list[dict] = []

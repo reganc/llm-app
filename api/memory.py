@@ -1392,6 +1392,8 @@ def build_context_block(chunks: list[dict], *, max_chars: int = 3000,
     """
     if not chunks:
         return ""
+    if all("catalog_entry" in c for c in chunks):
+        return catalog_block(chunks, tools=False)  # library mode's catalog
 
     terms = subject_terms(query or "") if query else []
     coverage_section = ""
@@ -1624,6 +1626,50 @@ async def catalog(topic: str | None, *, limit: int) -> dict:
     else:
         entries.sort(key=lambda e: e["timestamp"], reverse=True)
     return {"entries": entries[:limit], "total": len(entries)}
+
+
+# Source types as the model should read them: "manual" is a note the user wrote.
+_CATALOG_KINDS = {"manual": "note", "distilled": "note", "document": "upload"}
+
+
+def catalog_chunks(found: dict, topic: str | None) -> list[dict]:
+    """`catalog` entries as library chunks (citable [L#] sources), each
+    carrying its entry so `build_context_block` renders them as the catalog."""
+    total = int(found.get("total") or 0)
+    return [{"title": e["title"], "identifier": e["identifier"],
+             "score": e.get("score") or 0.0, "source_type": e["source_type"],
+             "timestamp": e.get("timestamp", ""), "text": e["summary"],
+             "catalog_entry": e, "catalog_total": total, "catalog_topic": topic}
+            for e in found.get("entries") or []]
+
+
+def catalog_block(chunks: list[dict], *, tools: bool) -> str:
+    """The catalog as the model sees it, markers from [L1]. ``tools``: the
+    model can call library_search (agent), else it has summaries only
+    (library mode)."""
+    entries = [c["catalog_entry"] for c in chunks]
+    total, topic = chunks[0]["catalog_total"], chunks[0]["catalog_topic"]
+    order = f"most relevant to {topic!r} first" if topic else "newest first"
+    more = ("To read what a book says, call library_search." if tools else
+            "This lists summaries only, not what the books say.")
+    lines = [
+        f"LIBRARY CATALOG: {total} uploaded files and notes, {order}. These are the "
+        "only ones there are. Each [L#] is ONE source; cite it when you name it. The "
+        "summaries were written automatically when the file was saved and can be wrong "
+        "on details. Publication years are not recorded: never state one a summary "
+        "does not give. If none is about the topic, say so: don't stretch one to fit. "
+        + more,
+    ]
+    for i, e in enumerate(entries, 1):
+        kind = _CATALOG_KINDS.get(e["source_type"], e["source_type"])
+        count = f"{e['passages']:,} passage{'' if e['passages'] == 1 else 's'}"
+        lines.append(f"\n[L{i}] {e['title']} ({kind}, {count})")
+        lines.append(f"     {e['summary'] or '(no summary yet)'}")
+        if e.get("topics"):
+            lines.append(f"     Topics: {', '.join(e['topics'])}")
+    if total > len(entries):
+        lines.append(f"\n…and {total - len(entries)} more not shown.")
+    return "\n".join(lines)
 
 
 async def get_source(source_id: str) -> dict:
