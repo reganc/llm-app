@@ -177,7 +177,7 @@ Coverage:
 | `test_library_book_summaries.py` | library search includes each source's refine summary (chunk_index −1; not in document chats or `retrieve_deep`); uploads labelled "Refined Title (file.pdf)" |
 | `test_query_topics_note.py` | the QUERY TOPICS note lists subject words only ("book", "name"… are not topics), counts a block's title, says it is not for the answer; connection questions keep the full note |
 | `test_context_block_markers.py` | stale `[W#]/[L#]` markers in stored text are stripped before reaching the model, so `Trace.renumber` can't count them as shown |
-| `test_agent.py` | tool loop core — round/call bounds, forced final answer, arg validation, duplicate suppression, tool-error containment, marker renumbering, streaming |
+| `test_agent.py` | tool loop core — round/call bounds, forced final answer, arg validation, duplicate suppression, tool-error containment, marker renumbering, streaming; citation retry for library answers only when the answer uses the entry |
 | `test_agent_endpoint.py` | agent mode on `/v1/chat/completions` — opt-in/out, bypasses (response_format, raw, /commands, library mode), metadata, `store:false`, SSE event order |
 | `test_x_search.py` | X failures are typed (expired login, rate limit, timeout), never "no results"; dead login skipped in background; `/x` falls back to the web and says so |
 | `test_routine_schedule.py` · `test_routine_store.py` · `test_routine_runner.py` · `test_routines_api.py` | routines: DST/weekday math, atomic bounded storage, crash recovery, missed-run skip, one run at a time, source mapping, unsourced labelling, API |
@@ -233,7 +233,10 @@ mode, `response_format`, `raw` and `/commands` bypass the loop. SSE adds
 never shown (e.g. `[W8]` when only W1–W5 exist). One retry (no tools) gets the
 exact error; anything still invalid is stripped in code. If web results were
 shown but the answer cites none, one retry asks for citations; the rewrite is
-used only if it cites a real source (else the original stands). Reported as
+used only if it cites a real source (else the original stands). The same goes
+for library entries, but only when the answer visibly uses one (`uses_library`:
+names its title or file name, or repeats 6+ of its words in a row), since
+pre-fetched entries are often beside the point. Reported as
 `agent.citation_repair`; in SSE the tokens have already gone out, so the fix
 arrives as `event: llm.replace` (the SPA swaps the message text) and the
 corrected text is what gets stored.

@@ -809,6 +809,7 @@ async def _agent_completion(req: ChatRequest, clean: str, retrieval_query: str, 
     memory_block = None
     if chunks:
         mem_chars = _LIBRARY_MAX_CHARS if library_primary else 3000
+        trace.add_library_sources(chunks)  # before renumber, like library_search
         memory_block = trace.renumber(
             mem.build_context_block(chunks, max_chars=mem_chars, query=retrieval_query))
     # Deterministic freshness phrasing ("today", "latest", "price of") still

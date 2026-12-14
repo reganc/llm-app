@@ -94,6 +94,17 @@
    "prompt": "What does Marcuse mean by 'repressive tolerance'?",
    "expect": {"web_search": false, "memory_source_contains": "marcuse"}},
 
+  {"id": "library-book-title-1899", "category": "library_explicit",
+   "note": "Asked in Telegram 2026-12-13. Only the book's refine summary names it; page chunks carry the file name.",
+   "prompt": "What book in the /library is from 1899 about treating illness. The title of the book",
+   "expect": {"web_search": false, "memory_source_contains": "practicalhomephy", "must_cite": true,
+              "contains_any": ["practical home physician"], "not_contains": ["query topics", "no exact match"]}},
+  {"id": "library-book-title-name", "category": "library_explicit",
+   "note": "Asked in Telegram 2026-12-13. 'book' and 'name' are request words, not topics; the answer must not read out the QUERY TOPICS note.",
+   "prompt": "What is the book in the library about physician treatments for illness. The name",
+   "expect": {"web_search": false, "memory_source_contains": "practicalhomephy", "must_cite": true,
+              "contains_any": ["practical home physician"], "not_contains": ["query topics", "'book'"]}},
+
   {"id": "followup-melville-born", "category": "followup",
    "note": "Retrieval/search sees only the last turn; 'he' must resolve to Melville.",
    "messages": [
