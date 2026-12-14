@@ -368,7 +368,7 @@ def test_library_tool_only_when_allowed(env):
     assert tools() == ["web_search", "propose_action"]
     env.settings[tc.LIBRARY] = True
     say(env, msg("hello"))
-    assert tools() == ["web_search", "library_search", "propose_action"]
+    assert tools() == ["web_search", "library_search", "library_catalog", "propose_action"]
 
 
 def test_current_questions_and_search_command_search_first(env):

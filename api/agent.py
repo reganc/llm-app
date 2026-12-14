@@ -77,9 +77,33 @@ _LIBRARY_SEARCH = {
     },
 }
 
+_LIBRARY_CATALOG = {
+    "type": "function",
+    "function": {
+        "name": "library_catalog",
+        "description": (
+            "List the books, documents and notes the user uploaded, each with a "
+            "short summary. Use for questions about what the library holds "
+            "('which books do I have about X', 'what is in my library'); use "
+            "library_search for what a book says."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string",
+                                     "description": "The topic, or \"all\" to list everything."}},
+            "required": ["query"],
+        },
+    },
+}
+_CATALOG_LIMIT = 30
+_CATALOG_ALL = {"all", "everything", "*", "any", "anything"}
+# Source types as the model should read them: "manual" is a note the user wrote.
+_CATALOG_KINDS = {"manual": "note", "distilled": "note", "document": "upload"}
+
 TOOL_GUIDANCE = (
-    "\n\nYou can call tools: web_search for current or unknown facts, and "
-    "library_search for the user's saved material. Answer directly — without "
+    "\n\nYou can call tools: web_search for current or unknown facts, "
+    "library_search for the user's saved material, and library_catalog to see "
+    "which books and notes they saved. Answer directly — without "
     "calling a tool — whenever you already know a stable fact, or the task is "
     "math, coding, writing or translation. Tool results label each source with "
     "a marker like [W3] or [L2]; cite every fact taken from a result with its "
@@ -95,7 +119,8 @@ _CITE_ONE_RE = re.compile(r"([WXAL])(\d+)")
 
 
 def tools_for(*, web: bool, library: bool) -> list[dict]:
-    return ([_WEB_SEARCH] if web else []) + ([_LIBRARY_SEARCH] if library else [])
+    return (([_WEB_SEARCH] if web else [])
+            + ([_LIBRARY_SEARCH, _LIBRARY_CATALOG] if library else []))
 
 
 # ── trace / ledger ───────────────────────────────────────────────────────────
@@ -251,6 +276,44 @@ async def _library_search(query: str, trace: Trace) -> str:
     return trace.renumber(block)
 
 
+async def _library_catalog(query: str, trace: Trace) -> str:
+    topic = None if query.lower().strip(" .\"'") in _CATALOG_ALL else query
+    found = await mem.catalog(topic, limit=_CATALOG_LIMIT)
+    entries, total = found.get("entries") or [], int(found.get("total") or 0)
+    if not entries:
+        return "The library has no uploaded files or notes."
+    chunks = [{"title": e["title"], "identifier": e["identifier"],
+               "score": e.get("score") or 0.0,
+               "source_type": e["source_type"], "timestamp": e.get("timestamp", ""),
+               "text": e["summary"]} for e in entries]
+    trace.library_chunks.extend(chunks)
+    trace.add_library_sources(chunks)
+    return trace.renumber(catalog_block(entries, total, topic))
+
+
+def catalog_block(entries: list[dict], total: int, topic: str | None) -> str:
+    """The catalog as the model sees it; markers start at [L1] (renumbered)."""
+    order = f"most relevant to {topic!r} first" if topic else "newest first"
+    lines = [
+        f"LIBRARY CATALOG: {total} uploaded files and notes, {order}. These are the "
+        "only ones there are. Each [L#] is ONE source; cite it when you name it. The "
+        "summaries were written automatically when the file was saved and can be wrong "
+        "on details. Publication years are not recorded: never state one a summary "
+        "does not give. If none is about the topic, say so: don't stretch one to fit. "
+        "To read what a book says, call library_search.",
+    ]
+    for i, e in enumerate(entries, 1):
+        kind = _CATALOG_KINDS.get(e["source_type"], e["source_type"])
+        count = f"{e['passages']:,} passage{'' if e['passages'] == 1 else 's'}"
+        lines.append(f"\n[L{i}] {e['title']} ({kind}, {count})")
+        lines.append(f"     {e['summary'] or '(no summary yet)'}")
+        if e.get("topics"):
+            lines.append(f"     Topics: {', '.join(e['topics'])}")
+    if total > len(entries):
+        lines.append(f"\n…and {total - len(entries)} more not shown.")
+    return "\n".join(lines)
+
+
 async def execute(call: dict, trace: Trace, *, allowed: set[str], store: bool) -> dict:
     """Run one tool call; always returns a `tool` message for the model."""
     fn = (call or {}).get("function") or {}
@@ -271,6 +334,8 @@ async def execute(call: dict, trace: Trace, *, allowed: set[str], store: bool) -
                 content = await _web_search(query, trace, store=store)
                 if not content.startswith("No web results"):
                     content = search_block_prompt(content)  # citation rules
+            elif name == "library_catalog":
+                content = await _library_catalog(query, trace)
             else:
                 content = await _library_search(query, trace)
             status = "ok"
