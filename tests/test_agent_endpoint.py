@@ -138,7 +138,7 @@ def test_agent_true_skips_router_and_offers_tools(client, env):
     body = ask(client, agent=True).json()
     assert env.router_calls == 0
     names = [t["function"]["name"] for t in env.chat_payloads[0]["tools"]]
-    assert names == ["web_search", "library_search"]
+    assert names == ["web_search", "library_search", "library_catalog"]
     assert body["agent"] == {"rounds": 1, "tool_calls": []}
     system = env.chat_payloads[0]["messages"][0]
     assert system["role"] == "system" and "library_search" in system["content"]
@@ -183,7 +183,7 @@ def test_explicit_command_bypasses_agent(client, env):
 def test_search_disabled_offers_only_library(client, env):
     ask(client, agent=True, search=False)
     names = [t["function"]["name"] for t in env.chat_payloads[0]["tools"]]
-    assert names == ["library_search"]
+    assert names == ["library_search", "library_catalog"]
 
 
 def test_library_phrase_offers_no_tools(client, env):

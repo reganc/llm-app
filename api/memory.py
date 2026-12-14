@@ -1577,6 +1577,55 @@ async def list_sources(query: str = "", source_type: str = "",
                 "sources": [], "total": 0, "types": []}
 
 
+async def catalog(topic: str | None, *, limit: int) -> dict:
+    """Uploaded files and notes, one entry per source, for the agent's
+    library_catalog tool: display title, refined summary and topics.
+
+    With a topic, most similar summary first (sources not refined yet go
+    last); without one, newest first. Every source is a candidate: a topic's
+    right book can score 0.49 while an unrelated one reaches 0.48, so no
+    cutoff is applied and the model chooses from the summaries.
+    """
+    if not CFG.memory_enabled or not is_available():
+        return {"entries": [], "total": 0}
+    try:
+        q_emb = await _embed_one(topic) if topic else None
+        similarity = ("1 - (g.embedding <=> %s::vector)" if q_emb is not None
+                      else "NULL::float")
+        sql = f"""
+            SELECT f.source_id, f.source_type, f.title, f.identifier, f.timestamp,
+                   f.total_chunks, f.metadata->'summary'->>'title',
+                   f.metadata->'summary'->>'tl_dr', f.metadata->'tags'->'topics',
+                   {similarity}
+              FROM knowledge_chunks f
+              LEFT JOIN knowledge_chunks g
+                ON g.source_id = f.source_id AND g.chunk_index = -1
+             WHERE f.chunk_index = 0 AND f.source_type = ANY(%s)
+        """
+        args = ((q_emb,) if q_emb is not None else ()) + (list(UPLOAD_SOURCE_TYPES),)
+        async with _pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(sql, args)
+                rows = await cur.fetchall()
+    except Exception as e:
+        log.warning("catalog failed: %s", e)
+        return {"entries": [], "total": 0}
+
+    entries = [{
+        "source_id": sid, "source_type": stype or "",
+        "title": display_title(stype or "", title or ident or "", refined),
+        "identifier": ident or "", "summary": (tl_dr or "").strip(),
+        "topics": [str(t) for t in (topics or [])][:6], "passages": int(total or 0),
+        "score": None if score is None else round(float(score), 4),
+        "timestamp": ts.isoformat() if ts else "",
+    } for sid, stype, title, ident, ts, total, refined, tl_dr, topics, score in rows]
+    if q_emb is not None:
+        entries.sort(key=lambda e: (e["score"] is None, -(e["score"] or 0)))
+    else:
+        entries.sort(key=lambda e: e["timestamp"], reverse=True)
+    return {"entries": entries[:limit], "total": len(entries)}
+
+
 async def get_source(source_id: str) -> dict:
     if not CFG.memory_enabled or not is_available():
         return {"available": False}
