@@ -651,6 +651,21 @@ def _query_terms(query: str, *, max_terms: int = 6) -> list[str]:
     return out
 
 
+# Words that say what is wanted ("which book…, the name") rather than what it
+# is about. Kept out of the QUERY TOPICS note only: as topics they turned "which
+# book is about X" into a connection question between "book" and X.
+_REQUEST_WORDS = frozenset({
+    "which", "any", "book", "books", "title", "titles", "titled", "name", "names",
+    "named", "called", "author", "authors", "wrote", "written", "text", "texts",
+    "volume", "volumes",
+})
+
+
+def subject_terms(query: str) -> list[str]:
+    """The query's subject words, for the QUERY TOPICS note."""
+    return [t for t in _query_terms(query, max_terms=12) if t not in _REQUEST_WORDS][:6]
+
+
 def _term_hits(text: str, terms: list[str]) -> set[str]:
     if not text or not terms:
         return set()
@@ -1366,7 +1381,7 @@ def build_context_block(chunks: list[dict], *, max_chars: int = 3000,
     if not chunks:
         return ""
 
-    terms = _query_terms(query or "") if query else []
+    terms = subject_terms(query or "") if query else []
     coverage_section = ""
     if len(terms) >= 2:
         all_terms: list[str] = []
@@ -1374,7 +1389,7 @@ def build_context_block(chunks: list[dict], *, max_chars: int = 3000,
         none: list[str] = []
         for i, c in enumerate(chunks, 1):
             marker = f"[{cite_prefix}{i}]"
-            hit = _term_hits(c.get("text", "") or "", terms)
+            hit = _term_hits(f"{c.get('title') or ''}\n{c.get('text') or ''}", terms)
             if len(hit) == len(terms):
                 all_terms.append(marker)
             elif len(hit) == 1:
@@ -1384,7 +1399,8 @@ def build_context_block(chunks: list[dict], *, max_chars: int = 3000,
             else:
                 for t in hit:
                     partial[t].append(marker)
-        bullets = [f"QUERY TOPICS: {', '.join(terms)}"]
+        bullets = ["QUERY TOPICS (a note for you; never mention it in the answer): "
+                   + ", ".join(terms)]
         if all_terms:
             bullets.append(f"  • All topics present in: {', '.join(all_terms)}")
         else:
