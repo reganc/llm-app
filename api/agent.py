@@ -236,8 +236,13 @@ async def _web_search(query: str, trace: Trace, *, store: bool) -> str:
 
 
 async def _library_search(query: str, trace: Trace) -> str:
+    # Uploads clear a lower floor here, where the model chose to search the
+    # library, but not in auto-recall (chat._relevant), which attaches to every
+    # question: there "When did the Fed last change rates?" got the Federal
+    # Reserve book at 0.68-0.695 and answered "August 1929" without searching.
     chunks = mem.filter_relevant(await mem.retrieve(query), query,
-                                 min_score=CFG.memory_min_score)
+                                 min_score=CFG.memory_min_score,
+                                 upload_min_score=CFG.memory_min_score_uploads)
     if not chunks:
         return f"No relevant library entries for {query!r}."
     trace.library_chunks.extend(chunks)

@@ -733,23 +733,35 @@ def is_user_saved(chunk: dict) -> bool:
     return (chunk.get("source_type") or "") in USER_SAVED_SOURCE_TYPES
 
 
+# Files the user uploaded and notes they wrote or kept (not URL ingests or
+# pages saved from searches): these may clear the gate at `upload_min_score`.
+UPLOAD_SOURCE_TYPES = frozenset({"pdf", "txt", "docx", "md", "csv", "rtf", "document",
+                                 "manual", "distilled"})
+
+
 def filter_relevant(chunks: list[dict], query: str, *,
-                    min_score: float) -> list[dict]:
+                    min_score: float,
+                    upload_min_score: float | None = None) -> list[dict]:
     """Keep chunks that are plausibly about `query` (auto-recall gate).
 
     `retrieve` always returns top-k however weak the match, and junk injected
     under an "authoritative library" prompt gets used as fact. A chunk stays
     only if its score clears `min_score` AND its title/text contains at least
     one query content term. Order is preserved. ``min_score <= 0`` disables
-    the gate entirely (kill switch / A-B baseline).
+    the gate entirely (kill switch / A-B baseline). Uploads and notes
+    (`UPLOAD_SOURCE_TYPES`) need only ``upload_min_score``, when given and
+    lower: a question about a whole book matches it more loosely.
     """
     if min_score <= 0:
         return list(chunks)
     terms = [t.strip("'’-") for t in _query_terms(query)]
     terms = [t for t in terms if t]
+    upload_floor = min(min_score, upload_min_score if upload_min_score is not None
+                       else min_score)
     kept = []
     for c in chunks:
-        if (c.get("score") or 0) < min_score:
+        floor = upload_floor if c.get("source_type") in UPLOAD_SOURCE_TYPES else min_score
+        if (c.get("score") or 0) < floor:
             continue
         if terms and not _term_hits(f"{c.get('title', '')} {c.get('text', '')}", terms):
             continue
