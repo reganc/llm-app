@@ -216,6 +216,19 @@ def test_prefetched_memory_is_injected_and_reported(client, env):
     assert body["memory"]["used"] == 1
 
 
+def test_prefetched_library_answer_is_sent_back_for_citations(client, env):
+    # The pre-fetched entries are recorded on the trace like library_search
+    # results, so an answer naming one is held to citing it.
+    env.memory = [GOOD]
+    env.replies = [
+        {"message": {"content": "That is the Kybalion's teaching."}, "done_reason": "stop"},
+        {"message": {"content": "That is the Kybalion's teaching [L1]."}, "done_reason": "stop"},
+    ]
+    body = ask(client, question="what is the principle of rhythm?", agent=True).json()
+    assert body["choices"][0]["message"]["content"] == "That is the Kybalion's teaching [L1]."
+    assert body["agent"]["citation_repair"]["kind"] == "missing"
+
+
 def test_store_false_reaches_tools_and_skips_turn(client, env):
     env.replies = [
         {"message": {"content": "", "tool_calls": [tool_call("web_search", "gold")]}},

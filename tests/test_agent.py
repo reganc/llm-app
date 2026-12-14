@@ -500,6 +500,76 @@ def test_library_only_answers_need_no_citation(tools_env):
     assert len(script.payloads) == 1 and trace.repair is None
 
 
+# ── citation repair: an answer drawn from the library but citing none ─────────
+# Asked "What book in the /library is from 1899 about treating illness", the
+# answer named "Practical Home Physician" from [L1] and cited nothing, and the
+# retry ran only for web results. It now runs when the answer visibly uses a
+# library entry: names its title or repeats 6+ words of its text.
+
+BOOK = {"title": "Practical Home Physician (practicalhomephy00lyma.pdf)",
+        "identifier": "practicalhomephy00lyma.pdf",
+        "text": "TITLE: Practical Home Physician\nSUMMARY: This 19th-century medical guide "
+                "offers plain-English instructions for household disease management."}
+
+
+def _library_trace(*chunks):
+    trace = agent.Trace()
+    trace.add_library_sources(list(chunks))
+    trace.renumber("\n".join(f"[L{i}] {c['text']}" for i, c in enumerate(chunks, 1)))
+    return trace
+
+
+def test_answer_naming_a_library_title_gets_one_retry(tools_env):
+    script = Script(reply('The book is **"Practical Home Physician"**.'),
+                    reply('The book is "Practical Home Physician" [L1].'))
+    data, trace = run(script, trace=_library_trace(BOOK))
+    assert data["message"]["content"] == 'The book is "Practical Home Physician" [L1].'
+    prompt = script.payloads[1]["messages"][-1]["content"]
+    assert "library" in prompt and "[L1]" in prompt and "[W" not in prompt
+    assert "tools" not in script.payloads[1]
+    assert trace.repair == {"kind": "missing", "invalid": [], "resolved": True, "stripped": []}
+
+
+def test_answer_repeating_library_words_gets_one_retry(tools_env):
+    answer = "It offers plain-English instructions for household disease management."
+    script = Script(reply(answer), reply(answer[:-1] + " [L1]."))
+    data, trace = run(script, trace=_library_trace(BOOK))
+    assert data["message"]["content"].endswith("[L1].")
+    assert trace.repair["resolved"] is True
+
+
+def test_title_match_ignores_the_file_name_case_and_formatting(tools_env):
+    assert agent.uses_library("practical home physician, published long ago",
+                              _library_trace(BOOK))
+    assert agent.uses_library("See practicalhomephy00lyma.pdf.", _library_trace(BOOK))
+
+
+def test_a_few_shared_words_are_not_use(tools_env):
+    trace = _library_trace(BOOK)
+    assert not agent.uses_library("Household disease management is hard.", trace)
+    # A short title is a word, not a name.
+    short = _library_trace({"title": "Fed", "identifier": "fed.pdf", "text": "rates"})
+    assert not agent.uses_library("The Fed raised rates.", short)
+
+
+def test_library_retry_without_citations_keeps_original(tools_env):
+    script = Script(reply("It is Practical Home Physician."),
+                    reply("It is the Practical Home Physician."))
+    data, trace = run(script, trace=_library_trace(BOOK))
+    assert data["message"]["content"] == "It is Practical Home Physician."
+    assert trace.repair == {"kind": "missing", "invalid": [], "resolved": False, "stripped": []}
+
+
+def test_web_and_library_both_offered_in_the_retry(tools_env):
+    script = Script(reply(calls=[call("web_search", "fed")]),
+                    reply("Practical Home Physician; overcast."),
+                    reply("Practical Home Physician [L1]; overcast [W1]."))
+    data, trace = run(script, trace=_library_trace(BOOK))
+    prompt = script.payloads[2]["messages"][-1]["content"]
+    assert "[W1]–[W2]" in prompt and "[L1]" in prompt
+    assert trace.repair["resolved"] is True
+
+
 def test_no_search_no_citation_check(tools_env):
     script = Script(reply("391"))
     _, trace = run(script)

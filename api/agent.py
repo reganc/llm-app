@@ -376,16 +376,53 @@ def repair_prompt(invalid: list[str], markers: dict[str, int]) -> str:
             f"you were given. {allowed} Output only the corrected answer.")
 
 
-def missing_prompt(markers: dict[str, int]) -> str:
-    return ("Your answer uses the web search results but cites none of them. "
-            "Add the source marker after each fact taken from the results, using "
-            "only these markers: " + ", ".join(_ranges(markers, "WXA")) + ". "
-            "If a statement is not supported by any result, say so. Keep the "
+def missing_prompt(markers: dict[str, int], kinds: str = "WXA") -> str:
+    used = " and ".join(name for name, on in (
+        ("the web search results", any(k in kinds for k in "WXA")),
+        ("the library entries", "L" in kinds)) if on)
+    return (f"Your answer uses {used} but cites none of them. "
+            "Add the source marker after each fact taken from them, using "
+            "only these markers: " + ", ".join(_ranges(markers, kinds)) + ". "
+            "If a statement is not supported by any of them, say so. Keep the "
             "answer otherwise unchanged. Output only the corrected answer.")
 
 
 def _web_shown(markers: dict[str, int]) -> bool:
     return any(markers.get(k, 0) > 0 for k in "WXA")
+
+
+# An answer uses a library entry when it names the entry (title or file name)
+# or repeats this many of its words in a row. Less is coincidence, and an
+# answer that ignores a pre-fetched entry must not be pushed into citing it.
+_LIBRARY_RUN_WORDS = 6
+_NAME_MIN_CHARS = 8  # "Fed" is a word, not a name
+_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def _words(text: str) -> list[str]:
+    return _WORD_RE.findall(mem.fold(text or "").lower())
+
+
+def _runs(words: list[str]) -> set[tuple[str, ...]]:
+    n = _LIBRARY_RUN_WORDS
+    return {tuple(words[i:i + n]) for i in range(len(words) - n + 1)}
+
+
+def uses_library(answer: str, trace: Trace) -> bool:
+    """Whether `answer` visibly draws on a library entry it was shown."""
+    words = _words(answer)
+    spaced, runs = f" {' '.join(words)} ", _runs(words)
+    for marker, source in trace.sources.items():
+        if not marker.startswith("L"):
+            continue
+        title = source.get("title") or ""
+        for name in (title, title.split(" (")[0], source.get("url") or ""):
+            name = " ".join(_words(name))
+            if len(name) >= _NAME_MIN_CHARS and f" {name} " in spaced:
+                return True
+        if runs & _runs(_words(trace.texts.get(marker, ""))):
+            return True
+    return False
 
 
 def _has_citation(text: str) -> bool:
@@ -413,9 +450,10 @@ async def _repair(convo: list[dict], answer: str, trace: Trace, base_payload: di
     """Corrected answer, or None to keep `answer` as is.
 
     * invalid — cites markers never shown: retry, then strip what is left.
-    * missing — web results were shown but nothing is cited: retry; accept the
-      rewrite only if it cites a real source, else keep the original (an
-      uncited rewrite could silently drop content).
+    * missing — web results were shown, or the answer uses a library entry
+      (`uses_library`), but nothing is cited: retry; accept the rewrite only
+      if it cites a real source, else keep the original (an uncited rewrite
+      could silently drop content).
     """
     markers = trace.markers
     invalid = invalid_citations(answer, markers)
@@ -431,8 +469,13 @@ async def _repair(convo: list[dict], answer: str, trace: Trace, base_payload: di
                         "stripped": still}
         return strip_citations(fixed, still) if still else fixed
 
-    if answer.strip() and _web_shown(markers) and not _has_citation(answer):
-        fixed = await _ask_fix(convo, answer, missing_prompt(markers), base_payload, chat)
+    if not answer.strip() or _has_citation(answer):
+        return None
+    kinds = (("WXA" if _web_shown(markers) else "")
+             + ("L" if markers.get("L", 0) and uses_library(answer, trace) else ""))
+    if kinds:
+        fixed = await _ask_fix(convo, answer, missing_prompt(markers, kinds),
+                               base_payload, chat)
         still = invalid_citations(fixed, markers)
         cleaned = strip_citations(fixed, still) if still else fixed
         if not _has_citation(cleaned):
