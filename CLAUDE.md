@@ -175,6 +175,7 @@ Coverage:
 | `test_pdf_text.py` · `test_document_chat.py` | PDF words keep their spaces (PyMuPDF), stored order (a raised OCR word, two columns), whole book kept for the library; a chat opened on a long upload answers from that document's best passages, contents/index pages left out |
 | `test_saved_only_recall.py` | agent pre-fetch filters to user-saved sources *before* the top-k cut (`retrieve(saved_only=True)`) |
 | `test_library_book_summaries.py` | library search includes each source's refine summary (chunk_index −1; not in document chats or `retrieve_deep`); uploads labelled "Refined Title (file.pdf)" |
+| `test_upload_floor.py` | uploads and notes clear `library_search` at `MEMORY_MIN_SCORE_UPLOADS`, other sources and auto-recall at `MEMORY_MIN_SCORE`; query word still required; never raises the bar |
 | `test_query_topics_note.py` | the QUERY TOPICS note lists subject words only ("book", "name"… are not topics), counts a block's title, says it is not for the answer; connection questions keep the full note |
 | `test_context_block_markers.py` | stale `[W#]/[L#]` markers in stored text are stripped before reaching the model, so `Trace.renumber` can't count them as shown |
 | `test_agent.py` | tool loop core — round/call bounds, forced final answer, arg validation, duplicate suppression, tool-error containment, marker renumbering, streaming; citation retry for library answers only when the answer uses the entry |
@@ -479,6 +480,7 @@ flag False and are unchanged.
 | `AGENT_TOOLS` | `true` | Default for the per-request `agent` flag (native tool-calling loop); `false` = legacy router |
 | `OCR_ENABLED` · `OCR_LANG` · `OCR_WORKERS` · `OCR_JOB_PAGES` | `true` · `Latin` · `6` · `20` | Re-read scanned PDF pages with Tesseract; `eng` drops accents; workers are parallel pages; uploads with this many scanned pages run as a background job |
 | `MEMORY_MIN_SCORE` | `0.70` | Auto-recall relevance floor (cosine); chunks must also share a query term. `0` disables. Library mode is exempt |
+| `MEMORY_MIN_SCORE_UPLOADS` | `0.65` | Lower floor for uploads and notes in the agent's `library_search` tool only (a book-level question matches its book at 0.65-0.70); auto-recall keeps `MEMORY_MIN_SCORE`, or a Fed-rates question gets the Federal Reserve book |
 | `HNSW_EF_SEARCH` | `200` | Vector-index candidates per search (pgvector's 40 missed a book among 60k news chunks entirely); ~0.5 ms extra |
 | `DATABASE_URL` | `postgresql://llm:llm@db:5432/llmrag` | Postgres connection string |
 | `EMBED_DIM` | `768` | Embedding dimensionality (match the embed model) |

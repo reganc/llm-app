@@ -131,6 +131,7 @@ services:
       - CHUNK_OVERLAP=150
       - MEMORY_TOP_K=5
       - MEMORY_MIN_SCORE=${MEMORY_MIN_SCORE:-0.70}
+      - MEMORY_MIN_SCORE_UPLOADS=${MEMORY_MIN_SCORE_UPLOADS:-0.65}
       # Native tool-calling agent for /v1/chat/completions (false = legacy router)
       - AGENT_TOOLS=${AGENT_TOOLS:-true}
       - SEARXNG_ENGINES=${SEARXNG_ENGINES:-google cse,duckduckgo}

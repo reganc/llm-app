@@ -40,6 +40,7 @@ class Config:
     chunk_overlap: int
     memory_top_k: int
     memory_min_score: float
+    memory_min_score_uploads: float
     database_url: str
     embed_dim: int
     db_pool_min: int
@@ -112,6 +113,13 @@ CFG = Config(
     # hits scored >= 0.70, unrelated ones ~0.50-0.68 (BM25-only hits are 0.55).
     # 0 disables the gate.
     memory_min_score=float(os.getenv("MEMORY_MIN_SCORE", "0.70")),
+    # Uploaded files and notes: a question about a whole book scores lower
+    # against it than a question about a passage ("home physician remedies"
+    # 0.667). Measured 2026-12-14: 0.65 kept the right book for 19-20/20 such
+    # questions, from 14/20, with no unrelated question keeping an upload; 0.60
+    # let two in. Never above MEMORY_MIN_SCORE. Only for the agent's library_search
+    # tool; auto-recall keeps MEMORY_MIN_SCORE. See tests/test_upload_floor.py.
+    memory_min_score_uploads=float(os.getenv("MEMORY_MIN_SCORE_UPLOADS", "0.65")),
     database_url=os.getenv("DATABASE_URL", "postgresql://llm:llm@db:5432/llmrag"),
     embed_dim=int(os.getenv("EMBED_DIM", "768")),
     db_pool_min=int(os.getenv("DB_POOL_MIN", "1")),
