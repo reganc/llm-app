@@ -759,7 +759,8 @@ _BM25_ONLY_BASE_SCORE = 0.55  # synthesized score for BM25-only hits (no cosine)
 
 async def _hybrid_candidate_rows(query_text: str, q_emb: list[float],
                                  candidate_n: int, *,
-                                 source_id: str | None = None) -> list[tuple]:
+                                 source_id: str | None = None,
+                                 gists: bool = False) -> list[tuple]:
     """Return candidate knowledge_chunks rows ranked by RRF of vector + BM25.
 
     Catches exact-name and rare-token queries that pure cosine misses
@@ -775,8 +776,17 @@ async def _hybrid_candidate_rows(query_text: str, q_emb: list[float],
     ``source_id`` limits both searches to one source. Its vector search is
     exact: the HNSW index, filtered afterwards, would return only the few of
     its ~40 neighbours that happen to be in that source.
+
+    ``gists`` also searches each source's refine summary (the chunk_index -1
+    row), which names the book and what it is about: "which book in my
+    library is about home remedies" matches it, and no single page.
+    Ignored with ``source_id``, where only the document's passages are wanted.
+
+    The title column is ``display_title``: an upload named by its file gets
+    its refined title in front ("Practical Home Physician (practicalhomephy00lyma.pdf)").
     """
     cn = max(candidate_n, 1)
+    min_index = -1 if gists and not source_id else 0
     only = "AND source_id = %s" if source_id else ""
     only_args = (source_id,) if source_id else ()
     # "+ 0" keeps the planner off the HNSW index when filtering by source.
@@ -794,9 +804,10 @@ async def _hybrid_candidate_rows(query_text: str, q_emb: list[float],
                 f"""
                 SELECT chunk_id, source_id, source_type, title, identifier,
                        timestamp, chunk_index, total_chunks, text,
-                       embedding <=> %s::vector AS distance
+                       embedding <=> %s::vector AS distance,
+                       metadata->'summary'->>'title' AS refined_title
                   FROM knowledge_chunks
-                 WHERE chunk_index >= 0 {only}
+                 WHERE chunk_index >= {min_index} {only}
                  ORDER BY {order}
                  LIMIT %s
                 """,
@@ -810,9 +821,10 @@ async def _hybrid_candidate_rows(query_text: str, q_emb: list[float],
                         f"""
                         SELECT chunk_id, source_id, source_type, title, identifier,
                                timestamp, chunk_index, total_chunks, text,
-                               ts_rank_cd(tsv, to_tsquery('english', %s)) AS bm25
+                               ts_rank_cd(tsv, to_tsquery('english', %s)) AS bm25,
+                               metadata->'summary'->>'title' AS refined_title
                           FROM knowledge_chunks
-                         WHERE chunk_index >= 0 {only}
+                         WHERE chunk_index >= {min_index} {only}
                            AND tsv @@ to_tsquery('english', %s)
                          ORDER BY bm25 DESC
                          LIMIT %s
@@ -852,11 +864,38 @@ async def _hybrid_candidate_rows(query_text: str, q_emb: list[float],
             score = _BM25_ONLY_BASE_SCORE
         # Tuple shape: (source_id, source_type, title, identifier, timestamp,
         #               chunk_index, total_chunks, text, score, in_vector, in_bm25)
+        refined = r[10] or (gist_title(r[8] or "") if r[6] == -1 else None)
         out.append((
-            r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8],
-            score, cid in v_rank, cid in b_rank,
+            r[1], r[2], display_title(r[2], r[3], refined), r[4], r[5], r[6],
+            r[7], r[8], score, cid in v_rank, cid in b_rank,
         ))
     return out
+
+
+# Uploaded files: their title is the file name, often an archive id
+# ("practicalhomephy00lyma.pdf") the model can't give as a book's name.
+_FILE_SOURCE_TYPES = frozenset({"pdf", "txt", "docx", "md", "csv", "rtf", "document"})
+_GIST_TITLE_RE = re.compile(r"\ATITLE:[ \t]*(.+)")
+
+
+def gist_title(text: str) -> str | None:
+    """The title line of a refine summary row (`refine._gist_text`)."""
+    m = _GIST_TITLE_RE.match(text or "")
+    return m.group(1).strip() or None if m else None
+
+
+def display_title(source_type: str, title: str, refined: str | None) -> str:
+    """An upload's refined title, with its file name kept for recognition.
+
+    Only uploads: a web page's own title is already a title. A file already
+    named by its title ("The Path of Purity.pdf") keeps its name."""
+    refined = (refined or "").strip()
+    title = title or ""
+    if not refined or source_type not in _FILE_SOURCE_TYPES:
+        return title
+    if fold(refined).lower() in fold(title).lower():
+        return title
+    return f"{refined} ({title})" if title else refined
 
 
 # saved_only drops most candidates (chat turns, search snapshots), so it ranks
@@ -890,7 +929,7 @@ async def retrieve(query: str, *, top_k: int | None = None,
     out: list[dict] = []
     try:
         # Knowledge: hybrid (vector + BM25 via RRF).
-        rows = await _hybrid_candidate_rows(query, q_emb, pool_k)
+        rows = await _hybrid_candidate_rows(query, q_emb, pool_k, gists=True)
         for sid, stype, title, ident, ts, _, _, text, score, in_v, in_b in rows:
             out.append({
                 "text": text or "",

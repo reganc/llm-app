@@ -174,6 +174,7 @@ Coverage:
 | `test_pdf_ocr.py` · `test_unaccent.py` | scans read by Tesseract (stubbed; one real run if installed), small pictures and failures keep the text layer, order and paragraphs, a compound split across lines keeps its hyphen; accents folded for query terms and the relevance gate |
 | `test_pdf_text.py` · `test_document_chat.py` | PDF words keep their spaces (PyMuPDF), stored order (a raised OCR word, two columns), whole book kept for the library; a chat opened on a long upload answers from that document's best passages, contents/index pages left out |
 | `test_saved_only_recall.py` | agent pre-fetch filters to user-saved sources *before* the top-k cut (`retrieve(saved_only=True)`) |
+| `test_library_book_summaries.py` | library search includes each source's refine summary (chunk_index −1; not in document chats or `retrieve_deep`); uploads labelled "Refined Title (file.pdf)" |
 | `test_context_block_markers.py` | stale `[W#]/[L#]` markers in stored text are stripped before reaching the model, so `Trace.renumber` can't count them as shown |
 | `test_agent.py` | tool loop core — round/call bounds, forced final answer, arg validation, duplicate suppression, tool-error containment, marker renumbering, streaming |
 | `test_agent_endpoint.py` | agent mode on `/v1/chat/completions` — opt-in/out, bypasses (response_format, raw, /commands, library mode), metadata, `store:false`, SSE event order |
