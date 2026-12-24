@@ -276,7 +276,6 @@ def briefing_section(statuses: list[Status], today: date) -> str | None:
 router = APIRouter(prefix="/v1/hub", tags=["hub"], dependencies=[Depends(verify_api_key)])
 
 
-@router.get("")
 def status_json(statuses: list[Status]) -> dict:
     """What /v1/hub and the MCP fleet_status tool return: titles have passed the privacy rule."""
     return {"apps": [{"id": s.app.id, "title": s.app.title, "ui": s.app.ui, "level": s.level, "up": s.up,
@@ -284,5 +283,6 @@ def status_json(statuses: list[Status]) -> dict:
                       "problem": s.problem} for s in statuses]}
 
 
-async def get_hub():
+@router.get("")
+async def get_hub() -> dict:
     return status_json(await gather())
