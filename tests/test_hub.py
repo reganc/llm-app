@@ -8,6 +8,8 @@ from datetime import date, datetime, timedelta, timezone
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 import hub
 import hub_adapters
@@ -267,3 +269,17 @@ def test_mentat_adapter():
         ("Weekly synthesis hasn't run since week 35 of 2026", "warn"),
     ]
     assert asyncio.run(hub_adapters.mentat(_mentat([], []), "http://b", NOW))[0]["severity"] == "warn"
+
+
+def test_hub_endpoint_serves_the_gathered_statuses(monkeypatch):
+    """GET /v1/hub takes no body: reach's launcher dots and the SPA's Apps panel read it."""
+    async def fake_gather():
+        return [hub.Status(hub.App(id="trading", title="Trading", privacy="home"), up=True)]
+
+    monkeypatch.setattr(hub, "gather", fake_gather)
+    app = FastAPI()
+    app.include_router(hub.router)
+    app.dependency_overrides[hub.verify_api_key] = lambda: None
+    r = TestClient(app).get("/v1/hub")
+    assert r.status_code == 200
+    assert [(a["id"], a["level"], a["up"]) for a in r.json()["apps"]] == [("trading", "info", True)]
