@@ -465,7 +465,7 @@ flag False and are unchanged.
 - `GET  /v1/search/x/status` · `POST /v1/search/x` — X/Twitter search
 - `GET  /v1/memory/stats` · `GET /v1/memory/search` · `DELETE /v1/memory/source/{id}` · `POST /v1/memory/ingest` · `POST /v1/memory/wipe`
 - `GET/POST /v1/routines` · `GET/PATCH/DELETE /v1/routines/{id}` · `POST /v1/routines/draft` · `POST /v1/routines/{id}/run` · `POST /v1/routines/{id}/forget` · `GET /v1/routines/inbox` · `POST /v1/routines/inbox/read` · `POST /v1/routines/{id}/runs/{run_id}/read` — scheduled tasks and their results
-- `GET /v1/notify/telegram/status` · `GET …/chats` · `POST …/chat` · `POST …/options` · `POST …/test` — Telegram setup
+- `GET /v1/notify/telegram/status` · `GET …/chats` · `POST …/chat` · `POST …/options` · `POST …/test` — Telegram setup; `POST …/send` `{text}` — a message to the chosen chat, for other apps here (AXON's reminders)
 - `GET/POST /v1/watches` · `GET/PATCH/DELETE /v1/watches/{id}` · `POST /v1/watches/preview` · `POST /v1/watches/{id}/check` · `POST /v1/watches/{id}/read` — watched pages
 - `GET/PATCH /v1/briefing` · `POST /v1/briefing/preview` · `POST /v1/briefing/send` — morning briefing
 - `GET/POST /v1/skills` · `PUT/DELETE /v1/skills/{name}` — saved skills

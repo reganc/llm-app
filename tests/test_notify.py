@@ -276,3 +276,17 @@ def test_download_keeps_the_token_out_of_errors(tg):
         with pytest.raises(notify.NotifyError) as e:
             run(notify.download("f"))
         assert word in str(e.value) and TOKEN not in str(e.value)
+
+
+def test_another_app_can_send_a_message_to_the_chosen_chat(c, tg):
+    url = "/v1/notify/telegram/send"
+    assert c.post(url, json={"text": "Reminder: call the dentist"}).status_code == 401
+    assert c.post(url, json={"text": ""}, headers=AUTH).status_code == 422
+    assert c.post(url, json={"text": "x", "chat_id": 9}, headers=AUTH).status_code == 422
+    assert tg.requests == []
+    assert c.post(url, json={"text": "Reminder: call the dentist"}, headers=AUTH).status_code == 200
+    assert tg.requests[0][1]["text"] == "Reminder: call the dentist"
+    assert tg.requests[0][1]["chat_id"] == 42
+    tg.store.clear()
+    r = c.post(url, json={"text": "x"}, headers=AUTH)
+    assert r.status_code == 502 and TOKEN not in r.text
