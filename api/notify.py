@@ -13,7 +13,7 @@ import re
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import agent
 from auth import verify_api_key
@@ -234,6 +234,12 @@ class Options(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class Text(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+
+    model_config = {"extra": "forbid"}
+
+
 CHAT_ENABLED, CHAT_LIBRARY = "telegram_chat_enabled", "telegram_library"
 
 
@@ -291,6 +297,16 @@ async def choose_chat(req: ChatChoice):
 async def send_test():
     try:
         await send("llm-app: test notification. Routine results will arrive here.")
+    except NotifyError as e:
+        raise HTTPException(502, str(e)) from None
+    return {"sent": True}
+
+
+@router.post("/send")
+async def send_text(req: Text):
+    """A message from another app here (AXON's reminders), to the chosen chat only."""
+    try:
+        await send(req.text)
     except NotifyError as e:
         raise HTTPException(502, str(e)) from None
     return {"sent": True}
