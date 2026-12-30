@@ -182,6 +182,7 @@ Coverage:
 | `test_context_block_markers.py` | stale `[W#]/[L#]` markers in stored text are stripped before reaching the model, so `Trace.renumber` can't count them as shown |
 | `test_agent.py` | tool loop core — round/call bounds, forced final answer, arg validation, duplicate suppression, tool-error containment, marker renumbering, streaming; citation retry for library answers only when the answer uses the entry |
 | `test_agent_endpoint.py` | agent mode on `/v1/chat/completions` — opt-in/out, bypasses (response_format, raw, /commands, library mode), metadata, `store:false`, SSE event order |
+| `test_client_tools.py` | `raw:true` + `tools`: the caller's own tools pass through, calls come back in OpenAI shape, never run here; ignored without `raw` |
 | `test_x_search.py` | X failures are typed (expired login, rate limit, timeout), never "no results"; dead login skipped in background; `/x` falls back to the web and says so |
 | `test_routine_schedule.py` · `test_routine_store.py` · `test_routine_runner.py` · `test_routines_api.py` | routines: DST/weekday math, atomic bounded storage, crash recovery, missed-run skip, one run at a time, source mapping, unsourced labelling, API |
 | `test_routine_memory.py` · `test_notify.py` · `test_routine_draft.py` · `test_routine_phrases.py` | only-what's-new, Telegram (content rules, retries, token redaction), plain-language drafts, chat phrase detection (needs node) |
@@ -236,7 +237,9 @@ deterministic freshness regex ("today", "latest", "price of"…, plus present-te
 role-holder questions like "who is the CEO of…" — `role:` signals) still runs one
 web search before the first model call — otherwise the model answers price
 questions from stale saved pages. Only the LLM router is dropped. Library
-mode, `response_format`, `raw` and `/commands` bypass the loop. SSE adds
+mode, `response_format`, `raw` and `/commands` bypass the loop. `raw: true` with
+`tools` (OpenAI shape) is a plain call with the caller's own tools: the model's
+calls come back in `message.tool_calls` and are never run here (RegOS chat). SSE adds
 `event: llm.tool_call` (live) and `event: llm.agent`; JSON adds `agent`.
 **Citation repair**: the final answer is checked for markers the model was
 never shown (e.g. `[W8]` when only W1–W5 exist). One retry (no tools) gets the

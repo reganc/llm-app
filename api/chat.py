@@ -156,6 +156,9 @@ class ChatRequest(BaseModel):
     # Native tool calling (agent.py): the model decides when to search. None
     # falls back to AGENT_TOOLS. Ignored with response_format or a /command.
     agent: bool | None = None
+    # The caller's own tools (OpenAI shape), honoured only with raw=True. They are
+    # never run here: the model's calls go back in `message.tool_calls`.
+    tools: list[dict] | None = Field(default=None, max_length=64)
     # A saved skill to follow; "/name …" as the last message does the same.
     skill: str | None = Field(default=None, max_length=40)
 
@@ -971,10 +974,37 @@ async def _agent_sse(messages: list[dict], base: dict, tools: list[dict],
     remember("".join(buf))
 
 
+# ── Caller's own tools ───────────────────────────────────────────────────────
+async def _client_tools_completion(req: ChatRequest) -> dict:
+    """raw=True with `tools`: one model call, no memory, search or commands."""
+    if req.stream:
+        raise HTTPException(422, "tools with raw=true can't be streamed.")
+    messages = [{"role": m.role, "content": m.text()} for m in req.messages]
+    payload = oll.build_payload(messages, req.model, temperature=req.temperature,
+                                max_tokens=req.max_tokens, top_p=req.top_p, stop=req.stop)
+    try:
+        data = await oll.chat({**payload, "tools": req.tools})
+    except Exception as e:
+        metrics["total_errors"] += 1
+        log.exception("client tools completion failed")
+        raise HTTPException(status_code=500, detail=str(e))
+    metrics["total_tokens_generated"] += data.get("eval_count", 0)
+    out = oll.completion_envelope(data, req.model, extra={"message_id": _new_message_id()})
+    calls = oll.openai_tool_calls(data)
+    if calls:
+        choice = out["choices"][0]
+        choice["message"]["tool_calls"] = calls
+        if choice["finish_reason"] == "stop":
+            choice["finish_reason"] = "tool_calls"
+    return out
+
+
 # ── Endpoints ────────────────────────────────────────────────────────────────
 @router.post("/chat/completions")
 async def chat_completions(req: ChatRequest):
     metrics["total_requests"] += 1
+    if req.raw and req.tools:
+        return await _client_tools_completion(req)
 
     # Per-request overrides for programmatic / structured-output callers.
     # None -> fall back to the server's CFG default; raw=True is a hard opt-out

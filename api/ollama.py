@@ -200,6 +200,17 @@ def _sse(chunk_id: str, model: str, *, delta: str, done: bool,
     return f"data: {json.dumps(body)}\n\n"
 
 
+def openai_tool_calls(data: dict) -> list[dict]:
+    """Ollama's tool calls in the OpenAI shape (arguments as a JSON string)."""
+    calls = (data.get("message") or {}).get("tool_calls") or []
+    return [{
+        "id": f"call_{uuid.uuid4().hex[:12]}",
+        "type": "function",
+        "function": {"name": (c.get("function") or {}).get("name", ""),
+                     "arguments": json.dumps((c.get("function") or {}).get("arguments") or {})},
+    } for c in calls]
+
+
 def completion_envelope(data: dict, model: str, extra: dict | None = None) -> dict:
     msg = data.get("message", {}) or {}
     content = msg.get("content", "") or ""
